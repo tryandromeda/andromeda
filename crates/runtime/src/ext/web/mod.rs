@@ -10,7 +10,7 @@ use nova_vm::{
 
 #[cfg(target_os = "linux")]
 use std::fs;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // TODO Get the time origin from when the runtime starts
 static TIME_ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -450,11 +450,13 @@ impl WebExt {
         let gc = gc.into_nogc();
         let origin = TIME_ORIGIN.get_or_init(Instant::now);
 
-        let elapsed = origin.elapsed();
-        let elapsed_ms =
-            elapsed.as_secs_f64() * 1000.0 + elapsed.subsec_nanos() as f64 / 1_000_000.0;
+        let elapsed_ms = Self::elapsed_milliseconds(origin.elapsed());
 
         Ok(Value::from_f64(agent, elapsed_ms, gc).unbind())
+    }
+
+    fn elapsed_milliseconds(elapsed: Duration) -> f64 {
+        elapsed.as_secs_f64() * 1000.0
     }
 
     pub fn internal_performance_time_origin<'gc>(
@@ -700,6 +702,36 @@ impl WebExt {
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         {
             "Unknown"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ext::web::WebExt;
+    use std::time::Duration;
+
+    #[test]
+    fn performance_clock_counts_subseconds_once() {
+        assert_eq!(WebExt::elapsed_milliseconds(Duration::ZERO), 0.0);
+        assert_eq!(
+            WebExt::elapsed_milliseconds(Duration::from_millis(125)),
+            125.0
+        );
+        assert_eq!(
+            WebExt::elapsed_milliseconds(Duration::from_millis(1250)),
+            1250.0
+        );
+    }
+
+    #[test]
+    fn performance_clock_is_monotonic_across_second_boundaries() {
+        for seconds in 1..=3 {
+            let boundary = Duration::from_secs(seconds);
+            let before = boundary - Duration::from_nanos(1);
+            let after = boundary + Duration::from_nanos(1);
+            assert!(WebExt::elapsed_milliseconds(before) < WebExt::elapsed_milliseconds(boundary));
+            assert!(WebExt::elapsed_milliseconds(boundary) < WebExt::elapsed_milliseconds(after));
         }
     }
 }

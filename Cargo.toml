@@ -41,7 +41,7 @@ libsui = "0.14.0"
 log = "0.4.29"
 lru = "0.18.0"
 lsp-types = "0.97.0"
-nova_vm = { git = "https://github.com/trynova/nova", rev = "bece61acd71a8a980d83cad2a0c3cd3e56614229" }
+nova_vm = { path = "/home/marc/Projects/nova/nova_vm" }
 nu-ansi-term = "0.50.3"
 owo-colors = "4.3.0"
 oxc_codegen = "0.124.0"

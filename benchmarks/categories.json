@@ -1,0 +1,16 @@
+{
+  "startup": "Startup",
+  "arithmetic": "Core language",
+  "recursion": "Core language",
+  "objects": "Core language",
+  "arrays": "Collections",
+  "maps": "Collections",
+  "sets": "Collections",
+  "typed-arrays": "Collections",
+  "strings": "Text",
+  "regexp": "Text",
+  "json": "Serialization",
+  "encoding": "Web APIs",
+  "url": "Web APIs",
+  "promises": "Async"
+}

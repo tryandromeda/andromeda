@@ -1,0 +1,50 @@
+{
+  "tasks": {
+    "check": "deno fmt --check . && deno lint . && deno check **/*.ts && deno check **/*.tsx",
+    "dev": "deno run -A --watch=static/,routes/ dev.ts",
+    "sync-data": "deno run --allow-read=../tests,../benchmarks --allow-write=static/data scripts/sync-data.ts",
+    "build": "deno task sync-data && deno run -A dev.ts build",
+    "start": "deno serve -A --port 8000 _fresh/server.js",
+    "update": "deno run -A -r jsr:@fresh/update ."
+  },
+  "lint": { "rules": { "tags": ["fresh", "recommended"] } },
+  "exclude": ["**/_fresh/*"],
+  "imports": {
+    "@deno/gfm": "jsr:@deno/gfm@^0.11.0",
+    "@pakornv/fresh-plugin-tailwindcss": "jsr:@pakornv/fresh-plugin-tailwindcss@2.0.0-alpha.1",
+    "@preact/signals": "npm:@preact/signals@^2.9.0",
+    "@orama/orama": "npm:@orama/orama@3.1.11",
+    "fresh": "jsr:@fresh/core@^2.3.3",
+    "lucide-preact": "npm:lucide-preact@^0.513.0",
+    "preact": "npm:preact@^10.29.1",
+    "preact/": "npm:/preact@^10.29.1/",
+    "tailwindcss": "npm:tailwindcss@^4.1.7",
+    "@std/path": "jsr:@std/path@1.1.1"
+  },
+  "nodeModulesDir": "auto",
+  "compilerOptions": {
+    "lib": ["dom", "dom.asynciterable", "dom.iterable", "deno.ns"],
+    "jsx": "precompile",
+    "jsxImportSource": "preact",
+    "jsxPrecompileSkipElements": [
+      "a",
+      "img",
+      "source",
+      "body",
+      "html",
+      "head",
+      "title",
+      "meta",
+      "script",
+      "link",
+      "style",
+      "base",
+      "noscript",
+      "template"
+    ]
+  },
+  "allowScripts": {
+    "allow": [],
+    "deny": ["npm:@tailwindcss/oxide@4.1.10", "npm:esbuild@0.23.1"]
+  }
+}
