@@ -109,7 +109,7 @@ struct NetExtResources {
 
 /// Decode a hex string into its exact bytes. Errors on odd length or non-hex chars.
 fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err("Invalid hex string length".to_string());
     }
     let bytes = s.as_bytes();

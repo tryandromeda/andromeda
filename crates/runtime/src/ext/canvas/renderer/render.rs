@@ -826,7 +826,7 @@ impl Renderer {
         let mut pixel_data = self.create_bitmap();
         // wgpu typically produces BGRA on swapchain textures; convert to
         // RGBA and unpremultiply in the same pass.
-        for chunk in pixel_data.chunks_exact_mut(4) {
+        for chunk in pixel_data.as_chunks_mut::<4>().0 {
             let b = chunk[0] as u32;
             let g = chunk[1] as u32;
             let r = chunk[2] as u32;

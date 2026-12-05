@@ -353,22 +353,33 @@ impl ProcessExt {
             #[cfg(windows)]
             {
                 // Windows delivers Ctrl+C / Ctrl+Break as console events.
-                loop {
-                    let received = if signal_num == SIGINT {
-                        tokio::signal::windows::ctrl_c().map(|mut s| async move { s.recv().await })
-                    } else {
-                        tokio::signal::windows::ctrl_break()
-                            .map(|mut s| async move { s.recv().await })
+                if signal_num == SIGINT {
+                    let Ok(mut stream) = tokio::signal::windows::ctrl_c() else {
+                        return;
                     };
-                    let Ok(received) = received else { return };
-                    if received.await.is_none()
-                        || tx
+                    while stream.recv().await.is_some() {
+                        if tx
                             .send(MacroTask::User(RuntimeMacroTask::DispatchSignal(
                                 signal_num,
                             )))
                             .is_err()
-                    {
+                        {
+                            break;
+                        }
+                    }
+                } else {
+                    let Ok(mut stream) = tokio::signal::windows::ctrl_break() else {
                         return;
+                    };
+                    while stream.recv().await.is_some() {
+                        if tx
+                            .send(MacroTask::User(RuntimeMacroTask::DispatchSignal(
+                                signal_num,
+                            )))
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
                 }
             }

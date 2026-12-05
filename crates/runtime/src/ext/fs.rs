@@ -64,7 +64,7 @@ struct OpenOptionsJson {
     mode: Option<u32>,
 }
 
-fn text<'a>(args: &'a [Arg], index: usize) -> &'a str {
+fn text(args: &[Arg], index: usize) -> &str {
     match args.get(index) {
         Some(Arg::Text(text)) => text,
         _ => "",
@@ -77,9 +77,9 @@ fn number<T: std::str::FromStr>(args: &[Arg], index: usize, what: &str) -> Resul
         .map_err(|_| format!("TypeError: {what} must be a number"))
 }
 
-fn file<'a>(
+fn file(
     files: &SyncResourceTable<FileResource>,
-    args: &'a [Arg],
+    args: &[Arg],
 ) -> Result<FileResource, String> {
     let rid: u32 = number(args, 0, "rid")?;
     files
@@ -361,13 +361,13 @@ fn run(op: &str, args: &[Arg], files: &SyncResourceTable<FileResource>) -> Resul
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(path, fs::Permissions::from_mode(mode))
                     .map_err(|e| io_error_message(&e, &format!("chmod '{path}'")))?;
+                ok()
             }
             #[cfg(not(unix))]
             {
                 let _ = mode;
-                return Err("NotSupported: chmod is not supported on this platform".to_string());
+                Err("NotSupported: chmod is not supported on this platform".to_string())
             }
-            ok()
         }
         "utime" => {
             let times = FileTimes::new()

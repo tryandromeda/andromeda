@@ -15,7 +15,7 @@ use nova_vm::{
 };
 
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     let bytes = s.as_bytes();
@@ -145,7 +145,7 @@ impl Write for CappedSink {
 enum StreamDecoder {
     Gzip(flate2::write::GzDecoder<CappedSink>),
     Zlib(flate2::write::ZlibDecoder<CappedSink>),
-    Brotli(brotli::DecompressorWriter<CappedSink>),
+    Brotli(Box<brotli::DecompressorWriter<CappedSink>>),
     Zstd(zstd::stream::write::Decoder<'static, CappedSink>),
 }
 
@@ -159,9 +159,8 @@ impl StreamDecoder {
             "deflate" => Ok(StreamDecoder::Zlib(flate2::write::ZlibDecoder::new(
                 CappedSink::default(),
             ))),
-            "br" => Ok(StreamDecoder::Brotli(brotli::DecompressorWriter::new(
-                CappedSink::default(),
-                4096,
+            "br" => Ok(StreamDecoder::Brotli(Box::new(
+                brotli::DecompressorWriter::new(CappedSink::default(), 4096),
             ))),
             "zstd" => zstd::stream::write::Decoder::new(CappedSink::default())
                 .map(StreamDecoder::Zstd)
@@ -210,7 +209,7 @@ impl StreamDecoder {
             StreamDecoder::Zlib(d) => Ok(d.finish()?.buf),
             StreamDecoder::Brotli(mut d) => {
                 d.flush()?;
-                match d.into_inner() {
+                match (*d).into_inner() {
                     Ok(sink) | Err(sink) => Ok(sink.buf),
                 }
             }
