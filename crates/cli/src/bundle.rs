@@ -65,13 +65,30 @@ fn bundle_dir(input_dir: &Path, output_dir: &Path) -> CliResult<()> {
 
 fn bundle_file(input_path: &Path, output_path: &Path) -> CliResult<()> {
     let source_text = crate::error::read_file_with_context(input_path)?;
-    let code = transform_source(&source_text, input_path)?;
+    let jsx_source = configured_jsx_source(input_path)?;
+    let code = transform_source(&source_text, input_path, jsx_source.as_deref())?;
     std::fs::write(output_path, code)
         .map_err(|e| CliError::file_read_error(output_path.to_path_buf(), e))?;
     Ok(())
 }
 
-pub(super) fn transform_source(source_text: &str, input_path: &Path) -> CliResult<String> {
+fn configured_jsx_source(input_path: &Path) -> CliResult<Option<String>> {
+    let directory = input_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty());
+    match crate::config::ConfigManager::find_config_file(directory) {
+        Some((path, _)) => Ok(crate::config::ConfigManager::load_config(&path)?
+            .runtime
+            .jsx_import_source),
+        None => Ok(None),
+    }
+}
+
+pub(super) fn transform_source(
+    source_text: &str,
+    input_path: &Path,
+    jsx_source: Option<&str>,
+) -> CliResult<String> {
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(input_path).unwrap_or_default();
 
@@ -100,11 +117,9 @@ pub(super) fn transform_source(source_text: &str, input_path: &Path) -> CliResul
             typescript: TypeScriptOptions {
                 ..Default::default()
             },
-            // `import_source` defaults to "react". Use a same-origin path instead so
-            // the bundle runs in a browser; the server must serve /_andromeda/jsx/jsx-runtime.
             jsx: JsxOptions {
                 runtime: JsxRuntime::Automatic,
-                import_source: Some("/_andromeda/jsx".to_string()),
+                import_source: jsx_source.map(str::to_owned),
                 ..JsxOptions::enable()
             },
             ..Default::default()
@@ -184,6 +199,11 @@ fn should_transform_typescript(input_path: &Path, output_path: &Path) -> bool {
 
     matches!(
         (input_ext, output_ext),
-        ("ts", "js") | ("tsx", "jsx") | ("ts", "jsx") | ("tsx", "js") | ("jsx", "js")
+        ("ts", "js")
+            | ("mts", "js")
+            | ("tsx", "jsx")
+            | ("ts", "jsx")
+            | ("tsx", "js")
+            | ("jsx", "js")
     )
 }
