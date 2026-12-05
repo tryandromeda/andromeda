@@ -2,1765 +2,472 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+//! Unified filesystem extension behind Andromeda's sync and async fs APIs.
+//! `fs_op` runs an op on a blocking thread and `fs_op_sync` runs it in place.
+
 use std::{
-    borrow::BorrowMut,
-    fs::{File, Metadata},
+    fs::{self, File, FileTimes, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
     path::Path,
-    time::SystemTime,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use andromeda_core::{Extension, ExtensionOp, HostData, MacroTask, OpsStorage, Rid, SyncResourceTable};
 use nova_vm::{
-    ecmascript::{Agent, ArgumentsList, JsResult, PromiseCapability, SmallInteger, Value},
+    ecmascript::{
+        Agent, ArgumentsList, ExceptionType, JsResult, PromiseCapability, Value, uint8_array_copy_to_vec,
+        uint8_array_from_slice,
+    },
     engine::{Bindable, GcScope, Global},
 };
+use serde::Deserialize;
 
-use andromeda_core::{
-    ErrorReporter, Extension, ExtensionOp, HostData, MacroTask, OpsStorage, ResourceTable,
-    RuntimeError,
-};
-
+use super::io_error::io_error_message;
 use crate::RuntimeMacroTask;
 
-struct FsExtResources {
-    files: ResourceTable<File>,
+/// An open file. `None` once closed, so a closed handle reports BadResource.
+type FileResource = Arc<Mutex<Option<File>>>;
+
+#[derive(Clone, Default)]
+struct FsResources {
+    files: SyncResourceTable<FileResource>,
+}
+
+enum Arg {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+enum Out {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OpenOptionsJson {
+    #[serde(default)]
+    read: bool,
+    #[serde(default)]
+    write: bool,
+    #[serde(default)]
+    append: bool,
+    #[serde(default)]
+    truncate: bool,
+    #[serde(default)]
+    create: bool,
+    #[serde(default)]
+    create_new: bool,
+    mode: Option<u32>,
+}
+
+fn text<'a>(args: &'a [Arg], index: usize) -> &'a str {
+    match args.get(index) {
+        Some(Arg::Text(text)) => text,
+        _ => "",
+    }
+}
+
+fn number<T: std::str::FromStr>(args: &[Arg], index: usize, what: &str) -> Result<T, String> {
+    text(args, index)
+        .parse()
+        .map_err(|_| format!("TypeError: {what} must be a number"))
+}
+
+fn file<'a>(files: &SyncResourceTable<FileResource>, args: &'a [Arg]) -> Result<FileResource, String> {
+    let rid: u32 = number(args, 0, "rid")?;
+    files
+        .get(Rid::from_index(rid))
+        .ok_or_else(|| "BadResource: Bad resource ID".to_string())
+}
+
+/// Run `f` on the open file, or report BadResource if it was closed.
+fn with_file<T>(
+    files: &SyncResourceTable<FileResource>,
+    args: &[Arg],
+    f: impl FnOnce(&mut File) -> std::io::Result<T>,
+    context: &str,
+) -> Result<T, String> {
+    let resource = file(files, args)?;
+    let mut guard = resource.lock().unwrap();
+    let file = guard.as_mut().ok_or("BadResource: Bad resource ID")?;
+    f(file).map_err(|e| io_error_message(&e, context))
+}
+
+fn millis(time: std::io::Result<SystemTime>) -> String {
+    time.ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or("null".to_string(), |d| (d.as_secs_f64() * 1000.0).floor().to_string())
+}
+
+/// A `FileInfo` as JSON, with times in epoch milliseconds. Missing fields are null.
+fn file_info_json(metadata: &fs::Metadata) -> String {
+    let file_type = metadata.file_type();
+    #[cfg(unix)]
+    let unix = {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        format!(
+            "\"dev\":{},\"ino\":{},\"mode\":{},\"nlink\":{},\"uid\":{},\"gid\":{},\"rdev\":{},\"blksize\":{},\"blocks\":{},\"ctime\":{},\"isBlockDevice\":{},\"isCharDevice\":{},\"isFifo\":{},\"isSocket\":{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.mode(),
+            metadata.nlink(),
+            metadata.uid(),
+            metadata.gid(),
+            metadata.rdev(),
+            metadata.blksize(),
+            metadata.blocks(),
+            (metadata.ctime() as f64 * 1000.0 + metadata.ctime_nsec() as f64 / 1_000_000.0).floor(),
+            file_type.is_block_device(),
+            file_type.is_char_device(),
+            file_type.is_fifo(),
+            file_type.is_socket(),
+        )
+    };
+    #[cfg(not(unix))]
+    let unix = "\"dev\":0,\"ino\":null,\"mode\":null,\"nlink\":null,\"uid\":null,\"gid\":null,\"rdev\":null,\"blksize\":null,\"blocks\":null,\"ctime\":null,\"isBlockDevice\":null,\"isCharDevice\":null,\"isFifo\":null,\"isSocket\":null".to_string();
+    format!(
+        "{{\"isFile\":{},\"isDirectory\":{},\"isSymlink\":{},\"size\":{},\"mtime\":{},\"atime\":{},\"birthtime\":{},{unix}}}",
+        file_type.is_file(),
+        file_type.is_dir(),
+        file_type.is_symlink(),
+        metadata.len(),
+        millis(metadata.modified()),
+        millis(metadata.accessed()),
+        millis(metadata.created()),
+    )
+}
+
+/// Seconds since the epoch (fractional allowed) to SystemTime.
+fn time_arg(args: &[Arg], index: usize, what: &str) -> Result<SystemTime, String> {
+    let seconds: f64 = number(args, index, what)?;
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err(format!("TypeError: {what} must be a non-negative number of seconds"));
+    }
+    Ok(UNIX_EPOCH + Duration::from_secs_f64(seconds))
+}
+
+fn json_string(value: &str) -> String {
+    serde_json::Value::String(value.to_string()).to_string()
+}
+
+fn run(op: &str, args: &[Arg], files: &SyncResourceTable<FileResource>) -> Result<Out, String> {
+    let path = text(args, 0);
+    let ok = || Ok(Out::Text(String::new()));
+    match op {
+        "readTextFile" => {
+            let content = fs::read_to_string(path)
+                .map_err(|e| io_error_message(&e, &format!("readtextfile '{path}'")))?;
+            Ok(Out::Text(content))
+        }
+        "writeTextFile" => {
+            let data = text(args, 1);
+            fs::write(path, data)
+                .map_err(|e| io_error_message(&e, &format!("writetextfile '{path}'")))?;
+            ok()
+        }
+        "readFile" => {
+            let bytes = fs::read(path)
+                .map_err(|e| io_error_message(&e, &format!("readfile '{path}'")))?;
+            Ok(Out::Bytes(bytes))
+        }
+        "writeFile" => {
+            let Some(Arg::Bytes(data)) = args.get(1) else {
+                return Err("TypeError: writeFile expects a Uint8Array".to_string());
+            };
+            fs::write(path, data)
+                .map_err(|e| io_error_message(&e, &format!("writefile '{path}'")))?;
+            ok()
+        }
+        "copyFile" => {
+            let to = text(args, 1);
+            fs::copy(path, to)
+                .map_err(|e| io_error_message(&e, &format!("copyfile '{path}' -> '{to}'")))?;
+            ok()
+        }
+        "exists" => {
+            let found = Path::new(path).exists();
+            Ok(Out::Text(if found { "true" } else { "false" }.to_string()))
+        }
+        "open" => {
+            let options: OpenOptionsJson = serde_json::from_str(text(args, 1))
+                .map_err(|e| format!("TypeError: invalid open options: {e}"))?;
+            if !options.read && !options.write && !options.append {
+                return Err("Error: 'options' requires at least one option to be true".to_string());
+            }
+            if (options.create || options.create_new || options.truncate) && !options.write && !options.append {
+                return Err(
+                    "TypeError: 'create', 'createNew' and 'truncate' need 'write' or 'append'".to_string(),
+                );
+            }
+            let mut open = OpenOptions::new();
+            open.read(options.read)
+                .write(options.write)
+                .append(options.append)
+                .truncate(options.truncate)
+                .create(options.create)
+                .create_new(options.create_new);
+            #[cfg(unix)]
+            if let Some(mode) = options.mode {
+                use std::os::unix::fs::OpenOptionsExt;
+                open.mode(mode);
+            }
+            let file = open.open(path).map_err(|e| io_error_message(&e, &format!("open '{path}'")))?;
+            let rid = files.push(Arc::new(Mutex::new(Some(file))));
+            Ok(Out::Text(rid.index().to_string()))
+        }
+        "read" => {
+            let size: usize = number(args, 1, "size")?;
+            let mut buffer = vec![0u8; size.min(16 << 20)];
+            let n = with_file(files, args, |f| f.read(&mut buffer), "read")?;
+            buffer.truncate(n);
+            Ok(Out::Bytes(buffer))
+        }
+        "write" => {
+            let Some(Arg::Bytes(data)) = args.get(1) else {
+                return Err("TypeError: write expects a Uint8Array".to_string());
+            };
+            let n = with_file(files, args, |f| f.write(data), "write")?;
+            Ok(Out::Text(n.to_string()))
+        }
+        "seek" => {
+            let offset: i64 = number(args, 1, "offset")?;
+            let whence: u8 = number(args, 2, "whence")?;
+            let from = match whence {
+                0 => SeekFrom::Start(u64::try_from(offset).map_err(|_| "TypeError: negative offset from start")?),
+                1 => SeekFrom::Current(offset),
+                2 => SeekFrom::End(offset),
+                _ => return Err(format!("TypeError: Invalid seek mode: {whence}")),
+            };
+            let position = with_file(files, args, |f| f.seek(from), "seek")?;
+            Ok(Out::Text(position.to_string()))
+        }
+        "fstat" => {
+            let metadata = with_file(files, args, |f| f.metadata(), "fstat")?;
+            Ok(Out::Text(file_info_json(&metadata)))
+        }
+        "ftruncate" => {
+            let len: u64 = number(args, 1, "len")?;
+            with_file(files, args, |f| f.set_len(len), "ftruncate")?;
+            ok()
+        }
+        "fsync" => {
+            with_file(files, args, |f| f.sync_all(), "fsync")?;
+            ok()
+        }
+        "fdatasync" => {
+            with_file(files, args, |f| f.sync_data(), "fdatasync")?;
+            ok()
+        }
+        "futime" => {
+            let times = FileTimes::new()
+                .set_accessed(time_arg(args, 1, "atime")?)
+                .set_modified(time_arg(args, 2, "mtime")?);
+            with_file(files, args, |f| f.set_times(times), "futime")?;
+            ok()
+        }
+        "close" => {
+            let rid: u32 = number(args, 0, "rid")?;
+            let resource = files
+                .remove(Rid::from_index(rid))
+                .ok_or("BadResource: Bad resource ID")?;
+            resource.lock().unwrap().take();
+            ok()
+        }
+        "stat" | "lstat" => {
+            let metadata = if op == "stat" { fs::metadata(path) } else { fs::symlink_metadata(path) };
+            let metadata = metadata.map_err(|e| io_error_message(&e, &format!("{op} '{path}'")))?;
+            Ok(Out::Text(file_info_json(&metadata)))
+        }
+        "readDir" => {
+            let context = format!("readdir '{path}'");
+            let mut entries = Vec::new();
+            for entry in fs::read_dir(path).map_err(|e| io_error_message(&e, &context))? {
+                let entry = entry.map_err(|e| io_error_message(&e, &context))?;
+                let file_type = entry.file_type().map_err(|e| io_error_message(&e, &context))?;
+                entries.push(format!(
+                    "{{\"name\":{},\"isFile\":{},\"isDirectory\":{},\"isSymlink\":{}}}",
+                    json_string(&entry.file_name().to_string_lossy()),
+                    file_type.is_file(),
+                    file_type.is_dir(),
+                    file_type.is_symlink(),
+                ));
+            }
+            Ok(Out::Text(format!("[{}]", entries.join(","))))
+        }
+        "mkdir" => {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(text(args, 1) == "true");
+            #[cfg(unix)]
+            if let Ok(mode) = text(args, 2).parse::<u32>() {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(mode);
+            }
+            builder
+                .create(path)
+                .map_err(|e| io_error_message(&e, &format!("mkdir '{path}'")))?;
+            ok()
+        }
+        "remove" => {
+            let context = format!("remove '{path}'");
+            let metadata = fs::symlink_metadata(path).map_err(|e| io_error_message(&e, &context))?;
+            let result = if metadata.is_dir() {
+                if text(args, 1) == "true" { fs::remove_dir_all(path) } else { fs::remove_dir(path) }
+            } else {
+                fs::remove_file(path)
+            };
+            result.map_err(|e| io_error_message(&e, &context))?;
+            ok()
+        }
+        "rename" => {
+            let to = text(args, 1);
+            fs::rename(path, to).map_err(|e| io_error_message(&e, &format!("rename '{path}' -> '{to}'")))?;
+            ok()
+        }
+        "chmod" => {
+            let mode: u32 = number(args, 1, "mode")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(mode))
+                    .map_err(|e| io_error_message(&e, &format!("chmod '{path}'")))?;
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = mode;
+                return Err("NotSupported: chmod is not supported on this platform".to_string());
+            }
+            ok()
+        }
+        "utime" => {
+            let times = FileTimes::new()
+                .set_accessed(time_arg(args, 1, "atime")?)
+                .set_modified(time_arg(args, 2, "mtime")?);
+            let context = format!("utime '{path}'");
+            // A read handle is enough to set times, and works for directories too.
+            File::open(path)
+                .and_then(|f| f.set_times(times))
+                .map_err(|e| io_error_message(&e, &context))?;
+            ok()
+        }
+        "symlink" => {
+            let link = text(args, 1);
+            let context = format!("symlink '{path}' -> '{link}'");
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(path, link).map_err(|e| io_error_message(&e, &context))?;
+            #[cfg(windows)]
+            {
+                let result = if text(args, 2) == "dir" {
+                    std::os::windows::fs::symlink_dir(path, link)
+                } else {
+                    std::os::windows::fs::symlink_file(path, link)
+                };
+                result.map_err(|e| io_error_message(&e, &context))?;
+            }
+            ok()
+        }
+        "readLink" => {
+            let target = fs::read_link(path).map_err(|e| io_error_message(&e, &format!("readlink '{path}'")))?;
+            Ok(Out::Text(target.to_string_lossy().to_string()))
+        }
+        "realPath" => {
+            let real = fs::canonicalize(path).map_err(|e| io_error_message(&e, &format!("realpath '{path}'")))?;
+            Ok(Out::Text(real.to_string_lossy().to_string()))
+        }
+        "truncate" => {
+            let len: u64 = number(args, 1, "len")?;
+            OpenOptions::new()
+                .write(true)
+                .open(path)
+                .and_then(|f| f.set_len(len))
+                .map_err(|e| io_error_message(&e, &format!("truncate '{path}'")))?;
+            ok()
+        }
+        other => Err(format!("TypeError: unknown filesystem operation '{other}'")),
+    }
 }
 
 #[derive(Default)]
 pub struct FsExt;
 
-/// Resolve paths from the caller's working directory for Deno compatibility.
-fn resolve_path(path: &str) -> std::io::Result<std::path::PathBuf> {
-    let path_buf = std::path::Path::new(path);
-
-    // If it's an absolute path, use it as-is
-    if path_buf.is_absolute() {
-        Ok(path_buf.to_path_buf())
-    } else {
-        // Resolve relative paths against current working directory
-        let current_dir = std::env::current_dir()?;
-        Ok(current_dir.join(path))
-    }
-}
-
-#[hotpath::measure_all]
 impl FsExt {
     pub fn new_extension() -> Extension {
         Extension {
             name: "fs",
             ops: vec![
-                ExtensionOp::new(
-                    "internal_read_text_file",
-                    Self::internal_read_text_file,
-                    1,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_write_text_file",
-                    Self::internal_write_text_file,
-                    2,
-                    false,
-                ),
-                ExtensionOp::new("internal_create_file", Self::internal_create_file, 1, false),
-                ExtensionOp::new("internal_copy_file", Self::internal_copy_file, 2, false),
-                ExtensionOp::new("internal_mk_dir", Self::internal_mk_dir, 1, false),
-                ExtensionOp::new("internal_mk_dir_all", Self::internal_mk_dir_all, 1, false),
-                ExtensionOp::new("internal_open_file", Self::internal_open_file, 1, false),
-                ExtensionOp::new("internal_read_file", Self::internal_read_file, 1, false),
-                ExtensionOp::new("internal_write_file", Self::internal_write_file, 2, false),
-                ExtensionOp::new("internal_stat", Self::internal_stat, 1, false),
-                ExtensionOp::new("internal_lstat", Self::internal_lstat, 1, false),
-                ExtensionOp::new("internal_read_dir", Self::internal_read_dir, 1, false),
-                ExtensionOp::new("internal_remove", Self::internal_remove, 1, false),
-                ExtensionOp::new("internal_remove_all", Self::internal_remove_all, 1, false),
-                ExtensionOp::new("internal_rename", Self::internal_rename, 2, false),
-                ExtensionOp::new("internal_exists", Self::internal_exists, 1, false),
-                ExtensionOp::new("internal_truncate", Self::internal_truncate, 2, false),
-                ExtensionOp::new("internal_chmod", Self::internal_chmod, 2, false),
-                ExtensionOp::new("internal_symlink", Self::internal_symlink, 2, false),
-                ExtensionOp::new("internal_read_link", Self::internal_read_link, 1, false),
-                ExtensionOp::new("internal_real_path", Self::internal_real_path, 1, false),
-                // Async methods
-                ExtensionOp::new(
-                    "internal_read_text_file_async",
-                    Self::internal_read_text_file_async,
-                    1,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_write_text_file_async",
-                    Self::internal_write_text_file_async,
-                    2,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_read_file_async",
-                    Self::internal_read_file_async,
-                    1,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_write_file_async",
-                    Self::internal_write_file_async,
-                    2,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_copy_file_async",
-                    Self::internal_copy_file_async,
-                    2,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_remove_async",
-                    Self::internal_remove_async,
-                    1,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_create_file_async",
-                    Self::internal_create_file_async,
-                    1,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_mk_dir_async",
-                    Self::internal_mk_dir_async,
-                    1,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_mk_dir_all_async",
-                    Self::internal_mk_dir_all_async,
-                    1,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_exists_async",
-                    Self::internal_exists_async,
-                    1,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_rename_async",
-                    Self::internal_rename_async,
-                    2,
-                    false,
-                ),
-                ExtensionOp::new(
-                    "internal_remove_all_async",
-                    Self::internal_remove_all_async,
-                    1,
-                    false,
-                ),
+                ExtensionOp::new("fs_op", Self::fs_op, 5, false),
+                ExtensionOp::new("fs_op_sync", Self::fs_op_sync, 5, false),
             ],
             storage: Some(Box::new(|storage: &mut OpsStorage| {
-                storage.insert(FsExtResources {
-                    files: ResourceTable::<File>::new(),
-                });
+                storage.insert(FsResources::default());
             })),
             files: vec![],
         }
     }
-    /// Read a text file and return the content as a string.
-    pub fn internal_read_text_file<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
 
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "read_text_file", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        match std::fs::read_to_string(&resolved_path) {
-            Ok(content) => Ok(Value::from_string(agent, content, gc.nogc()).unbind()),
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "read_text_file", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-    /// Write a text file with the content of the second argument.
-    pub fn internal_write_text_file<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args
-            .get(0)
-            .to_string(agent, gc.borrow_mut().reborrow())
-            .unbind()?;
-        let content = args
-            .get(1)
-            .to_string(agent.borrow_mut(), gc.reborrow())
-            .unbind()?;
-
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "write_text_file", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        match std::fs::write(
-            &resolved_path,
-            content.as_str(agent).expect("String is not valid UTF-8"),
-        ) {
-            Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-            Err(e) => {
-                let error = RuntimeError::fs_error(
-                    e,
-                    "write_text_file",
-                    binding.as_str(agent).expect("String is not valid UTF-8"),
-                );
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-    /// Create a file and return a Rid.
-    pub fn internal_create_file<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "create_file", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        let file = match File::create(&resolved_path) {
-            Ok(file) => file,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "create_file", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let storage = host_data.storage.borrow();
-        let resources: &FsExtResources = storage.get().unwrap();
-        let rid = resources.files.push(file);
-
-        Ok(Value::Integer(SmallInteger::from(rid.index())))
-    }
-    /// Copy a file from the first argument to the second argument.
-    pub fn internal_copy_file<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let from = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let to = args
-            .get(1)
-            .to_string(agent, gc.borrow_mut().reborrow())
-            .unbind()?;
-
-        let from_path = from.as_str(agent).expect("String is not valid UTF-8");
-        let to_path = to.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_from = match resolve_path(from_path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "copy_file", from_path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        let resolved_to = match resolve_path(to_path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "copy_file", to_path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        match std::fs::copy(&resolved_from, &resolved_to) {
-            Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-            Err(e) => {
-                let error = RuntimeError::fs_error(
-                    e,
-                    "copy_file",
-                    format!(
-                        "{} -> {}",
-                        from.as_str(agent).expect("String is not valid UTF-8"),
-                        to.as_str(agent).expect("String is not valid UTF-8")
-                    ),
-                );
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-    /// Create a directory.
-    pub fn internal_mk_dir<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "create_directory", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        match std::fs::create_dir(&resolved_path) {
-            Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "create_directory", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-    /// Create a directory recursively (mkdir -p equivalent).
-    pub fn internal_mk_dir_all<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "create_dir_all", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        match std::fs::create_dir_all(&resolved_path) {
-            Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "create_dir_all", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
+    fn files(agent: &Agent) -> SyncResourceTable<FileResource> {
+        let host_data: &HostData<RuntimeMacroTask> = agent.get_host_data().downcast_ref().unwrap();
+        host_data
+            .storage
+            .borrow()
+            .get::<FsResources>()
+            .expect("fs extension storage")
+            .files
+            .clone()
     }
 
-    /// Read a file as bytes and return as a Uint8Array-like structure.
-    pub fn internal_read_file<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "read_file", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        match std::fs::read(&resolved_path) {
-            Ok(content) => {
-                // For now, return the content as a hex encoded string
-                // In a full implementation, you'd want to return an actual Uint8Array
-                let hex_content = content.iter().fold(String::new(), |mut acc, b| {
-                    use std::fmt::Write;
-                    write!(&mut acc, "{b:02x}").unwrap();
-                    acc
-                });
-                Ok(Value::from_string(agent, hex_content, gc.nogc()).unbind())
-            }
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "read_file", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-
-    /// Write bytes to a file.
-    pub fn internal_write_file<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let path_binding = args
-            .get(0)
-            .to_string(agent, gc.borrow_mut().reborrow())
-            .unbind()?;
-        let content_binding = args
-            .get(1)
-            .to_string(agent.borrow_mut(), gc.reborrow())
-            .unbind()?;
-
-        let path = path_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8");
-        let content_str = content_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "write_file", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        // TODO when nova supports it, accept an actual Uint8Array and write those bytes directly
-        let content: Vec<u8> = content_str.chars().map(|c| c as u8).collect();
-
-        match std::fs::write(&resolved_path, &content) {
-            Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "write_file", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-
-    /// Get file/directory statistics.
-    pub fn internal_stat<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "stat", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        match std::fs::metadata(&resolved_path) {
-            Ok(metadata) => {
-                let stat_info = Self::format_file_info(&metadata);
-                Ok(Value::from_string(agent, stat_info, gc.nogc()).unbind())
-            }
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "stat", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-
-    /// Get file/directory statistics without following symlinks.
-    pub fn internal_lstat<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "lstat", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        match std::fs::symlink_metadata(&resolved_path) {
-            Ok(metadata) => {
-                let stat_info = Self::format_file_info(&metadata);
-                Ok(Value::from_string(agent, stat_info, gc.nogc()).unbind())
-            }
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "lstat", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-
-    /// Read directory contents.
-    pub fn internal_read_dir<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "read_dir", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        match std::fs::read_dir(&resolved_path) {
-            Ok(entries) => {
-                let mut result = String::from("[");
-                let mut first = true;
-
-                for entry in entries {
-                    match entry {
-                        Ok(entry) => {
-                            if !first {
-                                result.push(',');
-                            }
-                            first = false;
-
-                            let file_name = entry.file_name();
-                            let name = file_name.to_string_lossy();
-                            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
-                            let is_file = entry.file_type().map(|ft| ft.is_file()).unwrap_or(false);
-                            let is_symlink =
-                                entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(false);
-
-                            result.push_str(&format!(
-                                "{{\"name\":\"{name}\",\"isFile\":{is_file},\"isDirectory\":{is_dir},\"isSymlink\":{is_symlink}}}"
-                            ));
-                        }
-                        Err(_) => continue,
-                    }
-                }
-                result.push(']');
-
-                Ok(Value::from_string(agent, result, gc.nogc()).unbind())
-            }
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "read_dir", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-
-    /// Remove a file or empty directory.
-    pub fn internal_remove<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "remove", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        let result = if resolved_path.is_dir() {
-            std::fs::remove_dir(&resolved_path)
-        } else {
-            std::fs::remove_file(&resolved_path)
-        };
-
-        match result {
-            Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "remove", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-
-    /// Remove a file or directory recursively.
-    pub fn internal_remove_all<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "remove_all", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        let result = if resolved_path.is_dir() {
-            std::fs::remove_dir_all(&resolved_path)
-        } else {
-            std::fs::remove_file(&resolved_path)
-        };
-
-        match result {
-            Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "remove_all", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-
-    /// Rename/move a file or directory.
-    pub fn internal_rename<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let from = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let to = args.get(1).to_string(agent, gc.reborrow()).unbind()?;
-
-        let from_path = from.as_str(agent).expect("String is not valid UTF-8");
-        let to_path = to.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_from = match resolve_path(from_path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "rename", from_path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        let resolved_to = match resolve_path(to_path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "rename", to_path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        match std::fs::rename(&resolved_from, &resolved_to) {
-            Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-            Err(e) => {
-                let error = RuntimeError::fs_error(
-                    e,
-                    "rename",
-                    format!(
-                        "{} -> {}",
-                        from.as_str(agent).expect("String is not valid UTF-8"),
-                        to.as_str(agent).expect("String is not valid UTF-8")
-                    ),
-                );
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-
-    /// Check if a file or directory exists.
-    pub fn internal_exists<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(_) => {
-                // If we can't resolve the path (e.g., cwd doesn't exist), it doesn't exist
-                return Ok(Value::from_string(agent, "false".to_string(), gc.nogc()).unbind());
-            }
-        };
-
-        let exists = resolved_path.exists();
-        Ok(Value::from_string(agent, exists.to_string(), gc.nogc()).unbind())
-    }
-    /// Truncate a file to a specific length.
-    pub fn internal_truncate<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let path_binding = args
-            .get(0)
-            .to_string(agent, gc.borrow_mut().reborrow())
-            .unbind()?;
-        let len_binding = args
-            .get(1)
-            .to_string(agent.borrow_mut(), gc.reborrow())
-            .unbind()?;
-
-        let path = path_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8");
-        let len_str = len_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8");
-
-        let len: u64 = match len_str.parse() {
-            Ok(l) => l,
-            Err(_) => {
-                return Ok(Value::from_string(
-                    agent,
-                    "Error: Invalid length parameter".to_string(),
-                    gc.nogc(),
-                )
-                .unbind());
-            }
-        };
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "truncate", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        let file = std::fs::OpenOptions::new().write(true).open(&resolved_path);
-        match file {
-            Ok(f) => match f.set_len(len) {
-                Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "truncate", path);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    Ok(
-                        Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc())
-                            .unbind(),
-                    )
-                }
-            },
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "truncate", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-    /// Change file permissions (chmod).
-    pub fn internal_chmod<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let path_binding = args
-            .get(0)
-            .to_string(agent, gc.borrow_mut().reborrow())
-            .unbind()?;
-        let mode_binding = args
-            .get(1)
-            .to_string(agent.borrow_mut(), gc.reborrow())
-            .unbind()?;
-
-        let path = path_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8");
-        let mode_str = mode_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8");
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            let mode: u32 = match u32::from_str_radix(mode_str, 8) {
-                Ok(m) => m,
-                Err(_) => {
-                    return Ok(Value::from_string(
-                        agent,
-                        "Error: Invalid mode parameter".to_string(),
-                        gc.nogc(),
-                    )
-                    .unbind());
-                }
-            };
-
-            let resolved_path = match resolve_path(path) {
-                Ok(p) => p,
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "chmod", path);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    return Ok(
-                        Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc())
-                            .unbind(),
-                    );
-                }
-            };
-
-            let permissions = std::fs::Permissions::from_mode(mode);
-            match std::fs::set_permissions(&resolved_path, permissions) {
-                Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "chmod", path);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    Ok(
-                        Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc())
-                            .unbind(),
-                    )
-                }
-            }
-        }
-
-        #[cfg(not(unix))]
-        {
-            let _ = path; // Use variables to avoid warnings
-            let _ = mode_str;
-            Ok(Value::from_string(
-                agent,
-                "Error: chmod not supported on this platform".to_string(),
-                gc.nogc(),
-            )
-            .unbind())
-        }
-    }
-
-    /// Create a symbolic link.
-    pub fn internal_symlink<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let target = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let link = args.get(1).to_string(agent, gc.reborrow()).unbind()?;
-
-        let target_path = target.as_str(agent).expect("String is not valid UTF-8");
-        let link_path = link.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_target = match resolve_path(target_path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "symlink", target_path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        let resolved_link = match resolve_path(link_path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "symlink", link_path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        #[cfg(unix)]
-        {
-            match std::os::unix::fs::symlink(&resolved_target, &resolved_link) {
-                Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-                Err(e) => {
-                    let error = RuntimeError::fs_error(
-                        e,
-                        "symlink",
-                        format!(
-                            "{} -> {}",
-                            target.as_str(agent).expect("String is not valid UTF-8"),
-                            link.as_str(agent).expect("String is not valid UTF-8")
-                        ),
-                    );
-                    let error_msg = ErrorReporter::format_error(&error);
-                    Ok(
-                        Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc())
-                            .unbind(),
-                    )
-                }
-            }
-        }
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs;
-            let result = if resolved_target.is_dir() {
-                fs::symlink_dir(&resolved_target, &resolved_link)
+    /// Collect the op name and arguments. Uint8Arrays stay bytes and anything else becomes text.
+    fn collect(agent: &mut Agent, args: &ArgumentsList, mut gc: GcScope) -> JsResult<'static, (String, Vec<Arg>)> {
+        let mut values = Vec::new();
+        for index in 0..args.len() {
+            let value = args.get(index);
+            if let Value::Uint8Array(array) = value {
+                values.push(Arg::Bytes(uint8_array_copy_to_vec(agent, array)));
             } else {
-                fs::symlink_file(&resolved_target, &resolved_link)
-            };
-
-            match result {
-                Ok(_) => Ok(Value::from_string(agent, "Success".to_string(), gc.nogc()).unbind()),
-                Err(e) => {
-                    let error = RuntimeError::fs_error(
-                        e,
-                        "symlink",
-                        format!(
-                            "{} -> {}",
-                            target.as_str(agent).expect("String is not valid UTF-8"),
-                            link.as_str(agent).expect("String is not valid UTF-8")
-                        ),
-                    );
-                    let error_msg = ErrorReporter::format_error(&error);
-                    Ok(
-                        Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc())
-                            .unbind(),
-                    )
-                }
+                let text = value.to_string(agent, gc.reborrow()).unbind()?;
+                values.push(Arg::Text(text.as_str(agent).unwrap_or("").to_string()));
             }
         }
-    }
-
-    /// Read the target of a symbolic link.
-    pub fn internal_read_link<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "read_link", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
+        let op = match values.first() {
+            Some(Arg::Text(op)) => op.clone(),
+            _ => String::new(),
         };
-
-        match std::fs::read_link(&resolved_path) {
-            Ok(target) => {
-                let target_str = target.to_string_lossy().to_string();
-                Ok(Value::from_string(agent, target_str, gc.nogc()).unbind())
-            }
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "read_link", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
+        Ok((op, values.into_iter().skip(1).collect()))
     }
 
-    /// Get the real (canonical) path of a file/directory.
-    pub fn internal_real_path<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "real_path", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        match std::fs::canonicalize(&resolved_path) {
-            Ok(real_path) => {
-                let path_str = real_path.to_string_lossy().to_string();
-                Ok(Value::from_string(agent, path_str, gc.nogc()).unbind())
-            }
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "real_path", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-
-    /// Open a file and return a Rid.
-    pub fn internal_open_file<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "open_file", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        let file = match File::open(&resolved_path) {
-            Ok(file) => file,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "open_file", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                return Ok(
-                    Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-                );
-            }
-        };
-
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let storage = host_data.storage.borrow();
-        let resources: &FsExtResources = storage.get().unwrap();
-        let rid = resources.files.push(file);
-
-        Ok(Value::Integer(SmallInteger::from(rid.index())))
-    }
-
-    /// Helper function to format file metadata as JSON string.
-    fn format_file_info(metadata: &Metadata) -> String {
-        let size = metadata.len();
-        let is_file = metadata.is_file();
-        let is_dir = metadata.is_dir();
-        let is_symlink = metadata.is_symlink();
-
-        let modified = metadata
-            .modified()
-            .map(|time| {
-                time.duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs()
-            })
-            .unwrap_or(0);
-
-        let accessed = metadata
-            .accessed()
-            .map(|time| {
-                time.duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs()
-            })
-            .unwrap_or(0);
-
-        let created = metadata
-            .created()
-            .map(|time| {
-                time.duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs()
-            })
-            .unwrap_or(0);
-
-        format!(
-            "{{\"size\":{size},\"isFile\":{is_file},\"isDirectory\":{is_dir},\"isSymlink\":{is_symlink},\"modified\":{modified},\"accessed\":{accessed},\"created\":{created}}}"
-        )
-    }
-
-    // Async file operations
-
-    /// Read a text file asynchronously and return the content as a string.
-    pub fn internal_read_text_file_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path = binding.as_str(agent).expect("String is not valid UTF-8");
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "read_text_file_async", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                let promise_capability = PromiseCapability::new(agent, gc.nogc());
-                let root_value =
-                    Global::new(agent, Value::from(promise_capability.promise()).unbind());
-                let host_data = agent.get_host_data();
-                let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-                let macro_task_tx = host_data.macro_task_tx();
-                macro_task_tx
-                    .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                        root_value,
-                        format!("Error: {error_msg}"),
-                    )))
-                    .unwrap();
-                return Ok(Value::Promise(promise_capability.promise()).unbind());
-            }
-        };
-
-        let path_string = resolved_path.to_string_lossy().to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
+    fn fs_op<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+        let (op, values) = Self::collect(agent, &args, gc.reborrow())?;
+        let files = Self::files(agent);
+        let capability = PromiseCapability::new(agent, gc.nogc());
+        let root = Global::new(agent, Value::from(capability.promise()).unbind());
+        let host_data: &HostData<RuntimeMacroTask> = agent.get_host_data().downcast_ref().unwrap();
+        let tx = host_data.macro_task_tx();
         host_data.spawn_macro_task(async move {
-            let result = tokio::fs::read_to_string(&path_string).await;
-            match result {
-                Ok(content) => {
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithString(
-                            root_value, content,
-                        )))
-                        .unwrap();
-                }
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "read_text_file_async", &path_string);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                            root_value,
-                            format!("Error: {error_msg}"),
-                        )))
-                        .unwrap();
-                }
-            }
-        });
-
-        Ok(Value::Promise(promise_capability.promise()).unbind())
-    }
-
-    /// Write a text file asynchronously with the content of the second argument.
-    pub fn internal_write_text_file_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let path_binding = args
-            .get(0)
-            .to_string(agent, gc.borrow_mut().reborrow())
-            .unbind()?;
-        let content_binding = args
-            .get(1)
-            .to_string(agent.borrow_mut(), gc.reborrow())
-            .unbind()?;
-
-        let path = path_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8");
-        let content_string = content_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-
-        let resolved_path = match resolve_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                let error = RuntimeError::fs_error(e, "write_text_file_async", path);
-                let error_msg = ErrorReporter::format_error(&error);
-                let promise_capability = PromiseCapability::new(agent, gc.nogc());
-                let root_value =
-                    Global::new(agent, Value::from(promise_capability.promise()).unbind());
-                let host_data = agent.get_host_data();
-                let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-                let macro_task_tx = host_data.macro_task_tx();
-                macro_task_tx
-                    .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                        root_value,
-                        format!("Error: {error_msg}"),
-                    )))
-                    .unwrap();
-                return Ok(Value::Promise(promise_capability.promise()).unbind());
-            }
-        };
-
-        let path_string = resolved_path.to_string_lossy().to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
-        host_data.spawn_macro_task(async move {
-            let result = tokio::fs::write(&path_string, &content_string).await;
-            match result {
-                Ok(_) => {
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithString(
-                            root_value,
-                            "Success".to_string(),
-                        )))
-                        .unwrap();
-                }
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "write_text_file_async", &path_string);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                            root_value,
-                            format!("Error: {error_msg}"),
-                        )))
-                        .unwrap();
-                }
-            }
-        });
-
-        Ok(Value::Promise(promise_capability.promise()).unbind())
-    }
-
-    /// Read a file asynchronously as bytes and return as a Uint8Array-like structure.
-    pub fn internal_read_file_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path_string = binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
-        host_data.spawn_macro_task(async move {
-            let result = tokio::fs::read(&path_string).await;
-            match result {
-                Ok(content) => {
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithBytes(
-                            root_value, content,
-                        )))
-                        .unwrap();
-                }
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "read_file_async", &path_string);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                            root_value,
-                            format!("Error: {error_msg}"),
-                        )))
-                        .unwrap();
-                }
-            }
-        });
-
-        Ok(Value::Promise(promise_capability.promise()).unbind())
-    }
-
-    /// Write bytes to a file asynchronously.
-    pub fn internal_write_file_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let path_binding = args
-            .get(0)
-            .to_string(agent, gc.borrow_mut().reborrow())
-            .unbind()?;
-        let content_binding = args
-            .get(1)
-            .to_string(agent.borrow_mut(), gc.reborrow())
-            .unbind()?;
-
-        let path_string = path_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-        let content_string = content_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
-        host_data.spawn_macro_task(async move {
-            // The TS wrapper uses a binary string, so UTF-8 encoding would corrupt non-ASCII bytes.
-            let content: Vec<u8> = content_string.chars().map(|c| c as u8).collect();
-            let result = tokio::fs::write(&path_string, &content).await;
-            match result {
-                Ok(_) => {
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithString(
-                            root_value,
-                            "Success".to_string(),
-                        )))
-                        .unwrap();
-                }
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "write_file_async", &path_string);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                            root_value,
-                            format!("Error: {error_msg}"),
-                        )))
-                        .unwrap();
-                }
-            }
-        });
-
-        Ok(Value::Promise(promise_capability.promise()).unbind())
-    }
-
-    /// Copy a file asynchronously from the first argument to the second argument.
-    pub fn internal_copy_file_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let from_binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let to_binding = args
-            .get(1)
-            .to_string(agent, gc.borrow_mut().reborrow())
-            .unbind()?;
-
-        let from_string = from_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-        let to_string = to_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
-        host_data.spawn_macro_task(async move {
-            let result = tokio::fs::copy(&from_string, &to_string).await;
-            match result {
-                Ok(_) => {
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithString(
-                            root_value,
-                            "Success".to_string(),
-                        )))
-                        .unwrap();
-                }
-                Err(e) => {
-                    let error = RuntimeError::fs_error(
-                        e,
-                        "copy_file_async",
-                        format!("{from_string} -> {to_string}"),
-                    );
-                    let error_msg = ErrorReporter::format_error(&error);
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                            root_value,
-                            format!("Error: {error_msg}"),
-                        )))
-                        .unwrap();
-                }
-            }
-        });
-
-        Ok(Value::Promise(promise_capability.promise()).unbind())
-    }
-
-    /// Remove a file or directory asynchronously.
-    pub fn internal_remove_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path_string = binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
-        host_data.spawn_macro_task(async move {
-            let path = Path::new(&path_string);
-            let result = if path.is_dir() {
-                tokio::fs::remove_dir(&path_string).await
-            } else {
-                tokio::fs::remove_file(&path_string).await
-            };
-
-            match result {
-                Ok(_) => {
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithString(
-                            root_value,
-                            "Success".to_string(),
-                        )))
-                        .unwrap();
-                }
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "remove_async", &path_string);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                            root_value,
-                            format!("Error: {error_msg}"),
-                        )))
-                        .unwrap();
-                }
-            }
-        });
-
-        Ok(Value::Promise(promise_capability.promise()).unbind())
-    }
-
-    /// Create a file asynchronously.
-    pub fn internal_create_file_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path_string = binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
-        host_data.spawn_macro_task(async move {
-            let result = tokio::fs::File::create(&path_string).await;
-            match result {
-                Ok(_) => {
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithString(
-                            root_value,
-                            "Success".to_string(),
-                        )))
-                        .unwrap();
-                }
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "create_file_async", &path_string);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                            root_value,
-                            format!("Error: {error_msg}"),
-                        )))
-                        .unwrap();
-                }
-            }
-        });
-
-        Ok(Value::Promise(promise_capability.promise()).unbind())
-    }
-
-    /// Create a directory asynchronously.
-    pub fn internal_mk_dir_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path_string = binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
-        host_data.spawn_macro_task(async move {
-            let result = tokio::fs::create_dir(&path_string).await;
-            match result {
-                Ok(_) => {
-                    macro_task_tx
-                        .send(MacroTask::ResolvePromise(root_value))
-                        .unwrap();
-                }
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "mk_dir_async", &path_string);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                            root_value,
-                            format!("Error: {error_msg}"),
-                        )))
-                        .unwrap();
-                }
-            }
-        });
-
-        Ok(Value::Promise(promise_capability.promise()).unbind())
-    }
-
-    /// Create a directory recursively asynchronously (mkdir -p equivalent).
-    pub fn internal_mk_dir_all_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path_string = binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
-        host_data.spawn_macro_task(async move {
-            let result = tokio::fs::create_dir_all(&path_string).await;
-            match result {
-                Ok(_) => {
-                    macro_task_tx
-                        .send(MacroTask::ResolvePromise(root_value))
-                        .unwrap();
-                }
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "mk_dir_all_async", &path_string);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                            root_value,
-                            format!("Error: {error_msg}"),
-                        )))
-                        .unwrap();
-                }
-            }
-        });
-
-        Ok(Value::Promise(promise_capability.promise()).unbind())
-    }
-
-    /// Check if a file or directory exists asynchronously.
-    pub fn internal_exists_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path_string = binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
-        host_data.spawn_macro_task(async move {
-            let exists = tokio::fs::try_exists(&path_string).await.unwrap_or(false);
-            macro_task_tx
-                .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithString(
-                    root_value,
-                    exists.to_string(),
-                )))
-                .unwrap();
-        });
-
-        Ok(Value::Promise(promise_capability.promise()).unbind())
-    }
-
-    /// Rename/move a file or directory asynchronously.
-    pub fn internal_rename_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let from_binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let to_binding = args.get(1).to_string(agent, gc.reborrow()).unbind()?;
-
-        let from_string = from_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-        let to_string = to_binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
-        host_data.spawn_macro_task(async move {
-            let result = tokio::fs::rename(&from_string, &to_string).await;
-            match result {
-                Ok(_) => {
-                    macro_task_tx
-                        .send(MacroTask::ResolvePromise(root_value))
-                        .unwrap();
-                }
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "rename_async", &from_string);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                            root_value,
-                            format!("Error: {error_msg}"),
-                        )))
-                        .unwrap();
-                }
-            }
-        });
-
-        Ok(Value::Promise(promise_capability.promise()).unbind())
-    }
-
-    /// Remove a file or directory recursively asynchronously.
-    pub fn internal_remove_all_async<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let path_string = binding
-            .as_str(agent)
-            .expect("String is not valid UTF-8")
-            .to_string();
-
-        let promise_capability = PromiseCapability::new(agent, gc.nogc());
-        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
-        let host_data = agent.get_host_data();
-        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let macro_task_tx = host_data.macro_task_tx();
-
-        host_data.spawn_macro_task(async move {
-            // Check if it's a directory first
-            let result = if tokio::fs::metadata(&path_string)
+            // Filesystem calls block, so use tokio's blocking pool.
+            let result = tokio::task::spawn_blocking(move || run(&op, &values, &files))
                 .await
-                .map(|m| m.is_dir())
-                .unwrap_or(false)
-            {
-                tokio::fs::remove_dir_all(&path_string).await
-            } else {
-                tokio::fs::remove_file(&path_string).await
+                .unwrap_or_else(|e| Err(format!("Error: filesystem task failed: {e}")));
+            let task = match result {
+                Ok(Out::Text(text)) => RuntimeMacroTask::ResolvePromiseWithString(root, text),
+                Ok(Out::Bytes(bytes)) => RuntimeMacroTask::ResolvePromiseWithUint8Array(root, bytes),
+                Err(message) => RuntimeMacroTask::RejectPromise(root, message),
             };
-
-            match result {
-                Ok(_) => {
-                    macro_task_tx
-                        .send(MacroTask::ResolvePromise(root_value))
-                        .unwrap();
-                }
-                Err(e) => {
-                    let error = RuntimeError::fs_error(e, "remove_all_async", &path_string);
-                    let error_msg = ErrorReporter::format_error(&error);
-                    macro_task_tx
-                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
-                            root_value,
-                            format!("Error: {error_msg}"),
-                        )))
-                        .unwrap();
-                }
-            }
+            let _ = tx.send(MacroTask::User(task));
         });
+        Ok(Value::Promise(capability.promise()).unbind())
+    }
 
-        Ok(Value::Promise(promise_capability.promise()).unbind())
+    fn fs_op_sync<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+        let (op, values) = Self::collect(agent, &args, gc.reborrow())?;
+        let files = Self::files(agent);
+        match run(&op, &values, &files) {
+            Ok(Out::Text(text)) => Ok(Value::from_string(agent, text, gc.nogc()).unbind()),
+            Ok(Out::Bytes(bytes)) => {
+                let array = uint8_array_from_slice(agent, &bytes, gc.nogc()).unbind()?;
+                Ok(Value::from(array).unbind())
+            }
+            Err(message) => Err(agent.throw_exception(ExceptionType::Error, message, gc.into_nogc())),
+        }
     }
 }

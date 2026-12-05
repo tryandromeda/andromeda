@@ -26,6 +26,7 @@ pub struct Renderer {
     /// Current clipping path
     pub clip_path: Option<Path>,
     pub flip_v_next: bool,
+    has_rendered: bool,
 }
 
 const U32_SIZE: u32 = std::mem::size_of::<u32>() as u32;
@@ -367,10 +368,16 @@ impl Renderer {
             texture_cache: std::collections::HashMap::new(),
             clip_path: None,
             flip_v_next: false,
+            has_rendered: false,
         }
     }
 
     pub fn render_all(&mut self) {
+        // Keep the last frame when re-rendering an already-finalized canvas
+        if self.commands.is_empty() && self.has_rendered {
+            return;
+        }
+
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -388,13 +395,17 @@ impl Renderer {
                     view: &self.background.create_view(&Default::default()),
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Discard,
+                        load: if self.has_rendered {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 1.0,
+                                g: 1.0,
+                                b: 1.0,
+                                a: 1.0,
+                            })
+                        },
+                        store: wgpu::StoreOp::Store,
                     },
                     resolve_target: Some(&resolve_view),
                 })],
@@ -402,7 +413,12 @@ impl Renderer {
                     view: &self.stencil_texture.create_view(&Default::default()),
                     depth_ops: None,
                     stencil_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        // Fresh stencil contents are undefined; clear them when there's no clip path
+                        load: if self.clip_path.is_some() {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(0)
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                 }),
@@ -422,9 +438,47 @@ impl Renderer {
         }
 
         self.queue.submit([encoder.finish()]);
+        self.has_rendered = true;
 
         // Retaining submitted commands would replay old draws and accumulate GPU resources.
         self.commands.clear();
+    }
+
+    /// Drop pending work and reset the bitmap to transparent black (CanvasRenderingContext2D.reset()).
+    pub fn reset_bitmap(&mut self) {
+        self.commands.clear();
+        self.clip_path = None;
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let resolve_view = self.resolve_target.create_view(&Default::default());
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Canvas reset"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.background.create_view(&Default::default()),
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    resolve_target: Some(&resolve_view),
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.stencil_texture.create_view(&Default::default()),
+                    depth_ops: None,
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                }),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+        }
+        self.queue.submit([encoder.finish()]);
+        self.has_rendered = true;
     }
 
     pub fn create_bitmap(&mut self) -> Vec<u8> {
@@ -483,11 +537,11 @@ impl Renderer {
                     timeout: None,
                 })
                 .unwrap();
-            // now read mapped data
-            let mapped_data = buffer_slice.get_mapped_range().to_vec();
+            let mapped_data = buffer_slice.get_mapped_range();
 
-            // Remove padding from each row to get the actual image data
-            let mut unpadded_data = Vec::new();
+            // Remove row padding directly from the mapped view.
+            let mut unpadded_data =
+                Vec::with_capacity((unpadded_bytes_per_row * self.dimensions.height) as usize);
             for row in 0..self.dimensions.height {
                 let row_start = (row * padded_bytes_per_row) as usize;
                 let row_end = row_start + (unpadded_bytes_per_row as usize);
@@ -769,22 +823,20 @@ impl Renderer {
     }
 
     pub fn snapshot_as_image(&mut self) -> Result<image::RgbaImage, Box<dyn std::error::Error>> {
-        let pixel_data = self.create_bitmap();
+        let mut pixel_data = self.create_bitmap();
         // wgpu typically produces BGRA on swapchain textures; convert to
         // RGBA and unpremultiply in the same pass.
-        let mut rgba_data = Vec::with_capacity(pixel_data.len());
-        for chunk in pixel_data.chunks(4) {
-            if chunk.len() != 4 {
-                continue;
-            }
+        for chunk in pixel_data.chunks_exact_mut(4) {
             let b = chunk[0] as u32;
             let g = chunk[1] as u32;
             let r = chunk[2] as u32;
             let a = chunk[3] as u32;
             if a == 0 {
-                rgba_data.extend_from_slice(&[0, 0, 0, 0]);
+                // Spec: transparent pixels have no defined rgb — zero.
+                chunk.copy_from_slice(&[0, 0, 0, 0]);
             } else if a == 255 {
-                rgba_data.extend_from_slice(&[r as u8, g as u8, b as u8, 255]);
+                // Fast path for opaque: no division needed.
+                chunk.copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
             } else {
                 // Unpremultiply with round-to-nearest. Clamp at 255 so
                 // accumulated floating-point error in the blend doesn't
@@ -792,10 +844,10 @@ impl Renderer {
                 let unr = ((r * 255 + a / 2) / a).min(255) as u8;
                 let ung = ((g * 255 + a / 2) / a).min(255) as u8;
                 let unb = ((b * 255 + a / 2) / a).min(255) as u8;
-                rgba_data.extend_from_slice(&[unr, ung, unb, a as u8]);
+                chunk.copy_from_slice(&[unr, ung, unb, a as u8]);
             }
         }
-        image::RgbaImage::from_raw(self.dimensions.width, self.dimensions.height, rgba_data)
+        image::RgbaImage::from_raw(self.dimensions.width, self.dimensions.height, pixel_data)
             .ok_or_else(|| "Failed to create image from pixel data".into())
     }
 

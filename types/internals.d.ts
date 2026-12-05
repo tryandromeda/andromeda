@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 declare namespace __andromeda__ {
+  export function internal_get_exec_path(): string;
+
   /**
    * The `internal_read_text_file` function reads a file from the file system.
    */
@@ -1299,6 +1301,7 @@ declare namespace __andromeda__ {
    * This follows the HTML specification for navigator.userAgent.
    */
   export function internal_navigator_user_agent(): string;
+  export function internal_get_version(): string;
 
   export function internal_battery_info(): string;
 

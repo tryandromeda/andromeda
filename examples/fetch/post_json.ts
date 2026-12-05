@@ -28,8 +28,7 @@ async function main() {
   console.log("  X-Andromeda-Demo:", echoed.headers["X-Andromeda-Demo"]);
 
   if (echoed.json === null && echoed.data === "") {
-    console.log("");
-    console.log("  NOTE: server did not receive the JSON body (known gap).");
+    throw new Error("expected the server to receive the JSON body");
   }
 }
 

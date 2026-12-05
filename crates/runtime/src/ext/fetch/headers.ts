@@ -45,8 +45,19 @@ class Headers {
   set(name: string, value: string) {
     value = normalizeHeaderValue(value);
 
+    if (!isValidHeaderName(name)) {
+      throw new TypeError(`Invalid header name: "${name}"`);
+    }
+    if (!isValidHeaderValue(value)) {
+      throw new TypeError(`Invalid header value: "${value}"`);
+    }
+
     if (this.#guard === "immutable") {
       throw new TypeError("Cannot change header: headers are immutable");
+    }
+
+    if (isHeaderMutationForbidden(this.#guard, name)) {
+      return;
     }
 
     const lowercaseName = byteLowerCase(name);
@@ -82,8 +93,16 @@ class Headers {
 
   // https://fetch.spec.whatwg.org/#dom-headers-delete
   delete(name: string) {
+    if (!isValidHeaderName(name)) {
+      throw new TypeError(`Invalid header name: "${name}"`);
+    }
+
     if (this.#guard === "immutable") {
       throw new TypeError("Cannot change header: headers are immutable");
+    }
+
+    if (isHeaderMutationForbidden(this.#guard, name)) {
+      return;
     }
 
     const lowercaseName = byteLowerCase(name);
@@ -160,7 +179,12 @@ const { setHeadersList, setHeadersGuard, getHeadersList, getHeadersGuard } =
 
 // deno-lint-ignore no-explicit-any
 function fillHeaders(headers: Headers, object: any) {
-  if (Array.isArray(object)) {
+  // A Headers instance keeps its entries in a private field, so copy them directly
+  if (object instanceof Headers) {
+    for (const [name, value] of object.headerList) {
+      appendHeader(headers, name, value);
+    }
+  } else if (Array.isArray(object)) {
     for (let i = 0; i < object.length; ++i) {
       const header = object[i];
       if (header.length !== 2) {
@@ -186,15 +210,104 @@ function byteLowerCase(s: string): string {
   return s.toLowerCase();
 }
 
+// https://fetch.spec.whatwg.org/#forbidden-request-header
+// The runtime sets Host/Content-Length itself at the wire layer, bypassing this guard.
+const FORBIDDEN_REQUEST_HEADERS = new Set<string>([
+  "accept-charset",
+  "accept-encoding",
+  "access-control-request-headers",
+  "access-control-request-method",
+  "connection",
+  "content-length",
+  "cookie",
+  "cookie2",
+  "date",
+  "dnt",
+  "expect",
+  "host",
+  "keep-alive",
+  "origin",
+  "referer",
+  "set-cookie",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "via",
+]);
+
+// https://fetch.spec.whatwg.org/#forbidden-response-header-name
+const FORBIDDEN_RESPONSE_HEADERS = new Set<string>([
+  "set-cookie",
+  "set-cookie2",
+]);
+
+function isForbiddenRequestHeader(name: string): boolean {
+  const lower = byteLowerCase(name);
+  if (FORBIDDEN_REQUEST_HEADERS.has(lower)) return true;
+  // Any `proxy-*` or `sec-*` header is also forbidden.
+  return lower.startsWith("proxy-") || lower.startsWith("sec-");
+}
+
+function isForbiddenResponseHeader(name: string): boolean {
+  return FORBIDDEN_RESPONSE_HEADERS.has(byteLowerCase(name));
+}
+
+// Whether a set/append/delete under the given guard is a silent no-op per spec.
+// The no-cors safelist and the response guard's Set-Cookie check aren't enforced on a server,
+// since `Andromeda.serve` handlers need to set cookies. isForbiddenResponseHeader is kept for reference.
+function isHeaderMutationForbidden(
+  guard: HeadersGuard,
+  name: string,
+): boolean {
+  if (guard === "request") return isForbiddenRequestHeader(name);
+  return false;
+}
+
+// https://fetch.spec.whatwg.org/#header-name
+function isValidHeaderName(name: string): boolean {
+  if (name.length === 0) return false;
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    const ok = (c >= 0x30 && c <= 0x39) || // 0-9
+      (c >= 0x41 && c <= 0x5a) || // A-Z
+      (c >= 0x61 && c <= 0x7a) || // a-z
+      "!#$%&'*+-.^_`|~".indexOf(name[i]) !== -1;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+// https://fetch.spec.whatwg.org/#header-value (no NUL, CR or LF)
+function isValidHeaderValue(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c === 0x00 || c === 0x0a || c === 0x0d) return false;
+  }
+  return true;
+}
+
 //  https://fetch.spec.whatwg.org/#concept-headers-append
 function appendHeader(headers: Headers, name: string, value: string) {
-  // 1.
+  // 1. Normalize value.
   value = normalizeHeaderValue(value);
 
+  // 2. If name is not a header name or value is not a header value, throw.
+  if (!isValidHeaderName(name)) {
+    throw new TypeError(`Invalid header name: "${name}"`);
+  }
+  if (!isValidHeaderValue(value)) {
+    throw new TypeError(`Invalid header value: "${value}"`);
+  }
 
-  // 3
+  // 3. If headers's guard is "immutable", throw.
   if (headers.guard == "immutable") {
     throw new TypeError("Cannot change header: headers are immutable");
+  }
+
+  // 4-6. If the mutation is forbidden under the current guard, return (no-op).
+  if (isHeaderMutationForbidden(headers.guard, name)) {
+    return;
   }
 
   // 7.

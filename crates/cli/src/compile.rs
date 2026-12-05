@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::error::{CliError, CliResult, read_file_with_context};
+use andromeda_core::{EmbeddedProgram, collect_modules};
 use libsui::{Elf, Macho, PortableExecutable};
 use serde::{Deserialize, Serialize};
 use std::{env::current_exe, fs::File, path::Path};
@@ -15,6 +16,14 @@ pub static ANDROMEDA_CONFIG_SECTION: &str = "ANDROMEDACONFIG";
 pub struct EmbeddedConfig {
     pub verbose: bool,
     pub no_strict: bool,
+    /// The project's import map, with paths made absolute (the embedded
+    /// modules are keyed by those paths).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_map: Option<andromeda_core::ImportMap>,
+    /// The project's `jsx_import_source`, so the binary compiles JSX against
+    /// the same runtime that was bundled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jsx_import_source: Option<String>,
 }
 
 #[allow(clippy::result_large_err)]
@@ -57,10 +66,29 @@ pub fn compile(
     let exe =
         std::fs::read(&exe_path).map_err(|e| CliError::file_read_error(exe_path.clone(), e))?;
 
-    let js = js_content.into_bytes();
+    // The project's import map (from the andromeda.json nearest the entry),
+    // used to find the modules and carried along for the runtime.
+    let start_dir = input_file.parent();
+    let found_config = crate::config::ConfigManager::find_config_file(start_dir).map(|(p, _)| p);
+    let (import_map, jsx_import_source) = match &found_config {
+        Some(path) => {
+            let project = crate::config::ConfigManager::load_config(path)?;
+            let dir = path.parent().unwrap_or(Path::new("."));
+            (
+                crate::run::build_import_map(&project, dir)?,
+                project.runtime.jsx_import_source,
+            )
+        }
+        None => (None, None),
+    };
 
     // Create embedded config
-    let config = EmbeddedConfig { verbose, no_strict };
+    let config = EmbeddedConfig {
+        verbose,
+        no_strict,
+        import_map: import_map.clone(),
+        jsx_import_source: jsx_import_source.clone(),
+    };
     let config_json = serde_json::to_vec(&config).map_err(|e| {
         CliError::config_error(
             "Failed to serialize embedded config".to_string(),
@@ -69,8 +97,33 @@ pub fn compile(
         )
     })?;
 
+    // Every module the program imports (local files and URLs) goes in, so
+    // the binary runs without its sources or a network.
+    let (entry, modules) = collect_modules(
+        input_file,
+        import_map.as_ref(),
+        jsx_import_source.as_deref(),
+    )
+    .map_err(|message| {
+        CliError::compile_error(
+            format!("Failed to collect the program's modules: {message}"),
+            input_file.to_path_buf(),
+            result_name.to_path_buf(),
+            None::<std::io::Error>,
+        )
+    })?;
+    let module_count = modules.len();
+    // One section only: a second would add another `__SUI` segment, which dyld refuses.
+    let payload = EmbeddedProgram {
+        config: config_json,
+        entry,
+        modules,
+    }
+    .pack();
+
     // Validate output directory exists or can be created
     if let Some(parent) = result_name.parent()
+        && !parent.as_os_str().is_empty()
         && !parent.exists()
     {
         std::fs::create_dir_all(parent).map_err(|e| {
@@ -91,149 +144,57 @@ pub fn compile(
     })?;
 
     let os = std::env::consts::OS;
+    let failed = |what: &str| {
+        let what = what.to_string();
+        let input = input_file.to_path_buf();
+        let output = result_name.to_path_buf();
+        move |e: libsui::Error| {
+            CliError::compile_error(
+                what.clone(),
+                input.clone(),
+                output.clone(),
+                Some(Box::new(e)),
+            )
+        }
+    };
 
     match os {
         "macos" => {
             Macho::from(exe)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to parse macOS executable".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?
-                .write_section(ANDROMEDA_JS_CODE_SECTION, js)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to write JavaScript section to macOS executable".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?
+                .map_err(failed("Failed to parse macOS executable"))?
+                .write_section(ANDROMEDA_JS_CODE_SECTION, payload)
+                .map_err(failed(
+                    "Failed to write the program into the macOS executable",
+                ))?
                 .build_and_sign(&mut out)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to build and sign macOS executable (first pass)".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?;
-
-            let exe_with_js = std::fs::read(result_name)
-                .map_err(|e| CliError::file_read_error(result_name.to_path_buf(), e))?;
-            let mut out = File::create(result_name).map_err(|e| {
-                CliError::permission_denied(
-                    format!("creating output file {}", result_name.display()),
-                    Some(result_name.to_path_buf()),
-                    e,
-                )
-            })?;
-            Macho::from(exe_with_js)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to parse macOS executable (second pass)".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?
-                .write_section(ANDROMEDA_CONFIG_SECTION, config_json)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to write config section to macOS executable".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?
-                .build_and_sign(&mut out)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to build and sign macOS executable (second pass)".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?;
+                .map_err(failed("Failed to build and sign macOS executable"))?;
         }
         "linux" => {
-            let elf = Elf::new(&exe);
-            elf.append(ANDROMEDA_JS_CODE_SECTION, &js, &mut out)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to append JavaScript section to Linux executable".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?;
-            // libsui's Elf doesn't support multiple appends in sequence
-            // We need to re-read the file and append the config section
-            let exe_with_js = std::fs::read(result_name)
-                .map_err(|e| CliError::file_read_error(result_name.to_path_buf(), e))?;
-            let mut out = File::create(result_name).map_err(|e| {
-                CliError::permission_denied(
-                    format!("creating output file {}", result_name.display()),
-                    Some(result_name.to_path_buf()),
-                    e,
-                )
-            })?;
-            Elf::new(&exe_with_js)
-                .append(ANDROMEDA_CONFIG_SECTION, &config_json, &mut out)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to append config section to Linux executable".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?;
+            Elf::new(&exe)
+                .append(ANDROMEDA_JS_CODE_SECTION, &payload, &mut out)
+                .map_err(failed(
+                    "Failed to append the program to the Linux executable",
+                ))?;
         }
         "windows" => {
             PortableExecutable::from(&exe)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to parse Windows executable".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?
-                .write_resource(ANDROMEDA_JS_CODE_SECTION, js)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to write JavaScript resource to Windows executable".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?
-                .write_resource(ANDROMEDA_CONFIG_SECTION, config_json)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to write config resource to Windows executable".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?
+                .map_err(failed("Failed to parse Windows executable"))?
+                .write_resource(ANDROMEDA_JS_CODE_SECTION, payload)
+                .map_err(failed(
+                    "Failed to write the program into the Windows executable",
+                ))?
                 .build(&mut out)
-                .map_err(|e| {
-                    CliError::compile_error(
-                        "Failed to build Windows executable".to_string(),
-                        input_file.to_path_buf(),
-                        result_name.to_path_buf(),
-                        Some(Box::new(e)),
-                    )
-                })?;
+                .map_err(failed("Failed to build Windows executable"))?;
         }
         _ => {
             return Err(CliError::unsupported_platform(os.to_string()));
         }
     }
+    drop(out);
+    println!(
+        "Embedded {module_count} module{}",
+        if module_count == 1 { "" } else { "s" }
+    );
 
     // Make the binary executable on Unix-like systems
     #[cfg(any(target_os = "linux", target_os = "macos"))]

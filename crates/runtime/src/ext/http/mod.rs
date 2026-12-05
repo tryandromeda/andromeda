@@ -14,7 +14,7 @@ impl ServeExt {
             name: "http",
             ops: vec![],
             storage: None,
-            files: vec![include_str!("./mod.ts")],
+            files: vec![include_str!("./websocket.ts"), include_str!("./mod.ts")],
         }
     }
 }

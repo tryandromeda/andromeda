@@ -243,7 +243,8 @@ impl WebExt {
         // Normalize encoding name
         let encoding = encoding.to_lowercase().replace('_', "-");
 
-        let fatal = !fatal_arg.is_undefined() && !fatal_arg.is_null();
+        // Fatal flag, always passed as a boolean by the JS side
+        let fatal = matches!(fatal_arg, Value::Boolean(true));
 
         let bytes: Vec<u8> = if bytes_string.is_empty() {
             Vec::new()
@@ -483,8 +484,9 @@ impl WebExt {
     ) -> JsResult<'gc, Value<'gc>> {
         let gc = gc.into_nogc();
         let user_agent = format!(
-            "Mozilla/5.0 ({}) AppleWebKit/537.36 (KHTML, like Gecko) Andromeda/1.0.0",
-            Self::get_platform_string()
+            "Mozilla/5.0 ({}) AppleWebKit/537.36 (KHTML, like Gecko) Andromeda/{}",
+            Self::get_platform_string(),
+            env!("CARGO_PKG_VERSION")
         );
         Ok(Value::from_string(agent, user_agent, gc).unbind())
     }

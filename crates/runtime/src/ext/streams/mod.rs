@@ -4,7 +4,10 @@
 
 use andromeda_core::{Extension, ExtensionOp};
 use nova_vm::{
-    ecmascript::{Agent, ArgumentsList, ExceptionType, JsResult, Value},
+    ecmascript::{
+        Agent, ArgumentsList, ExceptionType, JsResult, Value, uint8_array_copy_to_vec,
+        uint8_array_from_slice,
+    },
     engine::{Bindable, GcScope},
 };
 use std::collections::HashMap;
@@ -100,6 +103,12 @@ impl StreamsExt {
                 ExtensionOp::new(
                     "internal_readable_stream_enqueue",
                     Self::internal_readable_stream_enqueue,
+                    2,
+                    false,
+                ),
+                ExtensionOp::new(
+                    "internal_readable_stream_enqueue_bytes",
+                    Self::internal_readable_stream_enqueue_bytes,
                     2,
                     false,
                 ),
@@ -347,13 +356,9 @@ impl StreamsExt {
 
             if !stream_data.chunks.is_empty() {
                 let chunk = stream_data.chunks.remove(0);
-                // Convert chunk to comma-separated bytes string
-                let bytes_str = chunk
-                    .iter()
-                    .map(|b| b.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                Ok(Value::from_string(agent, bytes_str, gc.nogc()).unbind())
+                // Build the Uint8Array natively instead of via a comma-separated string
+                let arr = uint8_array_from_slice(agent, &chunk, gc.nogc()).unbind()?;
+                Ok(Value::from(arr).unbind())
             } else {
                 // No chunks available, return empty string (will be handled as pending)
                 Ok(Value::from_string(agent, "".to_string(), gc.nogc()).unbind())
@@ -459,6 +464,62 @@ impl StreamsExt {
         let mut storage_lock = storage.lock().unwrap();
 
         if let Some(stream_data) = storage_lock.get_mut(stream_id) {
+            if stream_data.readable_state == StreamState::Closed {
+                return Err(agent
+                    .throw_exception(
+                        ExceptionType::Error,
+                        "Cannot enqueue to closed stream".to_string(),
+                        gc.nogc(),
+                    )
+                    .unbind());
+            }
+
+            stream_data.chunks.push(chunk_bytes);
+            Ok(Value::from_string(agent, "enqueued".to_string(), gc.nogc()).unbind())
+        } else {
+            Err(agent
+                .throw_exception(
+                    ExceptionType::Error,
+                    "Invalid stream ID".to_string(),
+                    gc.nogc(),
+                )
+                .unbind())
+        }
+    }
+
+    /// Enqueue a `Uint8Array` chunk, reading its bytes natively.
+    pub fn internal_readable_stream_enqueue_bytes<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let stream_id_arg = args.get(0);
+        let chunk_arg = args.get(1);
+
+        let stream_id_str = stream_id_arg.to_string(agent, gc.reborrow()).unbind()?;
+        let stream_id = stream_id_str
+            .as_str(agent)
+            .expect("String is not valid UTF-8")
+            .to_string();
+
+        let chunk_bytes: Vec<u8> = match chunk_arg {
+            Value::Uint8Array(ta) => uint8_array_copy_to_vec(agent, ta),
+            _ => {
+                return Err(agent
+                    .throw_exception(
+                        ExceptionType::TypeError,
+                        "enqueue_bytes expects a Uint8Array chunk".to_string(),
+                        gc.nogc(),
+                    )
+                    .unbind());
+            }
+        };
+
+        let storage = Self::get_stream_storage();
+        let mut storage_lock = storage.lock().unwrap();
+
+        if let Some(stream_data) = storage_lock.get_mut(&stream_id) {
             if stream_data.readable_state == StreamState::Closed {
                 return Err(agent
                     .throw_exception(

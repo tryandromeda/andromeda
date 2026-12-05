@@ -240,7 +240,7 @@ impl URLExt {
         match Url::parse(url.as_str(agent).expect("String is not valid UTF-8")) {
             Ok(url) => {
                 Ok(
-                    Value::from_string(agent, url.domain().unwrap_or("").to_string(), gc.nogc())
+                    Value::from_string(agent, url.host_str().unwrap_or("").to_string(), gc.nogc())
                         .unbind(),
                 )
             }

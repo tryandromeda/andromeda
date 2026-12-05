@@ -5,9 +5,9 @@
 use std::{
     any::Any,
     borrow::BorrowMut,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     cmp::Ordering as CmpOrdering,
-    collections::{BinaryHeap, VecDeque},
+    collections::{BinaryHeap, HashMap, VecDeque},
     path::{Path, PathBuf},
     str,
     sync::{atomic::Ordering, mpsc::Receiver},
@@ -17,18 +17,43 @@ use std::{
 use nova_vm::{
     ecmascript::{
         AbstractModule, Agent, AgentOptions, ExceptionType, GcAgent, GraphLoadingStateRecord,
-        HostDefined, HostHooks, InternalMethods, Job, JsResult, ModuleRequest, Object,
-        OrdinaryObject, PromiseCapability, PropertyDescriptor, PropertyKey, RealmRoot, Referrer,
-        SourceTextModule, String as NovaString, Value, finish_loading_imported_module,
-        parse_module, parse_script, script_evaluation,
+        HostDefined, HostHooks, InternalMethods, Job, JsError, JsResult, ModuleRequest, Object,
+        OrdinaryObject, Promise, PromiseCapability, PromiseRejectionTrackerOperation,
+        PropertyDescriptor, PropertyKey, RealmRoot, Referrer, SourceTextModule,
+        String as NovaString, Value, finish_loading_imported_module, parse_module, parse_script,
+        script_evaluation,
     },
-    engine::{Bindable, GcScope, NoGcScope, Scopable},
+    engine::{Bindable, GcScope, Global, NoGcScope, Scopable},
 };
 
 use crate::{
     Extension, HostData, MacroTask, RuntimeError, RuntimeResult, exit_with_parse_errors,
     module::ImportMap,
 };
+
+/// Default `jsxImportSource` when a project doesn't configure one.
+#[cfg(feature = "jsx")]
+const DEFAULT_JSX_IMPORT_SOURCE: &str = "andromeda:jsx";
+
+/// Placeholder module for `andromeda:jsx/jsx-runtime` that builds plain
+/// `{ type, props, key }` vnodes. Set `jsxImportSource` to use a real runtime.
+#[cfg(feature = "jsx")]
+const JSX_RUNTIME_SOURCE: &str = r#"
+function jsx(type, props, key) {
+  return { type, props: props ?? {}, key: key ?? null };
+}
+const jsxs = jsx;
+const Fragment = "andromeda:fragment";
+export { jsx, jsxs, Fragment };
+"#;
+
+/// Whether a module specifier/path names a JSX source (`.jsx`/`.tsx`).
+/// Set per module since JSX rejects `<Type>value` casts.
+#[cfg(feature = "jsx")]
+fn is_jsx_specifier(specifier: &str) -> bool {
+    let path = specifier.split(['?', '#']).next().unwrap_or(specifier);
+    path.ends_with(".jsx") || path.ends_with(".tsx")
+}
 
 /// A job scheduled to run after a delay. Used by `enqueue_timeout_job`.
 pub(crate) struct TimedJob {
@@ -58,11 +83,21 @@ impl Ord for TimedJob {
 }
 
 pub struct RuntimeHostHooks<UserMacroTask> {
+    /// Every module loaded so far, by `module_cache_key`. The spec requires
+    /// each request to resolve to the same Module Record every time.
+    pub(crate) module_map: RefCell<HashMap<String, Global<SourceTextModule<'static>>>>,
     pub(crate) promise_job_queue: RefCell<VecDeque<Job>>,
     pub(crate) timeout_job_queue: RefCell<BinaryHeap<TimedJob>>,
     pub host_data: HostData<UserMacroTask>,
     pub(crate) base_path: PathBuf,
     pub(crate) import_map: Option<ImportMap>,
+    /// See `RuntimeConfig::jsx_import_source`. Defaults to
+    /// `DEFAULT_JSX_IMPORT_SOURCE`; `Runtime::new` overwrites it from config.
+    #[cfg(feature = "jsx")]
+    pub(crate) jsx_import_source: String,
+    /// Net count of rejected promises with no handler yet (up on `Reject`,
+    /// down on `Handle`). `Runtime::run` exits non-zero if it's nonzero once drained.
+    pub(crate) unhandled_rejection_count: Cell<i64>,
 }
 
 impl<UserMacroTask> std::fmt::Debug for RuntimeHostHooks<UserMacroTask> {
@@ -71,24 +106,145 @@ impl<UserMacroTask> std::fmt::Debug for RuntimeHostHooks<UserMacroTask> {
     }
 }
 
+/// Modules built into the runtime, served under their `andromeda:` specifier.
+const BUILTIN_MODULES: &[(&str, &str)] = &[
+    // WinterTC Sockets API (https://sockets-api.proposal.wintertc.org/)
+    (
+        "andromeda:sockets",
+        include_str!("../../../namespace/sockets.ts"),
+    ),
+];
+
+/// Where downloaded remote modules are kept:
+/// `ANDROMEDA_DIR` if set, else the platform cache directory
+/// (`~/Library/Caches/andromeda`, `$XDG_CACHE_HOME/andromeda` or
+/// `~/.cache/andromeda`, `%LOCALAPPDATA%\andromeda`).
+fn andromeda_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("ANDROMEDA_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return home.map(|h| h.join("Library/Caches/andromeda"));
+    }
+    if cfg!(windows) {
+        return std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("andromeda"));
+    }
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join(".cache")))
+        .map(|d| d.join("andromeda"))
+}
+
+/// The cache file for a remote module: `remote/<scheme>/<host>/<sha256(url)>`.
+fn remote_cache_path(url: &str) -> Option<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return None;
+    }
+    let host = match parsed.port() {
+        Some(port) => format!("{}_PORT{port}", parsed.host_str()?),
+        None => parsed.host_str()?.to_string(),
+    };
+    let digest = Sha256::digest(url.as_bytes());
+    let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Some(
+        andromeda_dir()?
+            .join("remote")
+            .join(parsed.scheme())
+            .join(host)
+            .join(name),
+    )
+}
+
+/// A cached copy of a remote module, unless `ANDROMEDA_RELOAD` (`--reload`) is set.
+pub(crate) fn remote_cache_read(url: &str) -> Option<String> {
+    if std::env::var_os("ANDROMEDA_RELOAD").is_some() {
+        return None;
+    }
+    std::fs::read_to_string(remote_cache_path(url)?).ok()
+}
+
+/// Best effort: a module that can't be cached still loads.
+pub(crate) fn remote_cache_write(url: &str, content: &str) {
+    let Some(path) = remote_cache_path(url) else {
+        return;
+    };
+    if let Some(dir) = path.parent()
+        && std::fs::create_dir_all(dir).is_ok()
+    {
+        // Write then rename so a crash can't leave a truncated module cached
+        let temp = path.with_extension("tmp");
+        if std::fs::write(&temp, content).is_ok() {
+            let _ = std::fs::rename(&temp, &path);
+        }
+    }
+}
+
+fn file_url_path(specifier: &str) -> Option<String> {
+    let url = url::Url::parse(specifier).ok()?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    url.to_file_path()
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// A path as an absolute, normalized one (URLs as they are), for matching
+/// import map keys and scopes, which are absolute.
+fn absolute_referrer(referrer: &Path) -> String {
+    let text = referrer.to_string_lossy();
+    if text.starts_with("http://") || text.starts_with("https://") {
+        return text.to_string();
+    }
+    if referrer.is_absolute() {
+        return crate::embedded::normalize_path(referrer)
+            .to_string_lossy()
+            .to_string();
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    crate::embedded::normalize_path(&cwd.join(referrer))
+        .to_string_lossy()
+        .to_string()
+}
+
+/// The module map's key for a resolved specifier: URLs as they are, file
+/// paths canonicalized so different spellings name the same module.
+fn module_cache_key(resolved: &str) -> String {
+    // A URL isn't a path on disk, so it falls through unchanged.
+    std::fs::canonicalize(resolved)
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_else(|_| resolved.to_string())
+}
+
 impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
     pub fn new(host_data: HostData<UserMacroTask>) -> Self {
         Self {
+            module_map: RefCell::default(),
             promise_job_queue: RefCell::default(),
             timeout_job_queue: RefCell::new(BinaryHeap::new()),
             host_data,
             base_path: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             import_map: None,
+            #[cfg(feature = "jsx")]
+            jsx_import_source: DEFAULT_JSX_IMPORT_SOURCE.to_string(),
+            unhandled_rejection_count: Cell::new(0),
         }
     }
 
     pub fn with_base_path(host_data: HostData<UserMacroTask>, base_path: PathBuf) -> Self {
         Self {
+            module_map: RefCell::default(),
             promise_job_queue: RefCell::default(),
             timeout_job_queue: RefCell::new(BinaryHeap::new()),
             host_data,
             base_path,
             import_map: None,
+            #[cfg(feature = "jsx")]
+            jsx_import_source: DEFAULT_JSX_IMPORT_SOURCE.to_string(),
+            unhandled_rejection_count: Cell::new(0),
         }
     }
 
@@ -98,11 +254,15 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
         import_map: ImportMap,
     ) -> Self {
         Self {
+            module_map: RefCell::default(),
             promise_job_queue: RefCell::default(),
             timeout_job_queue: RefCell::new(BinaryHeap::new()),
             host_data,
             base_path,
             import_map: Some(import_map),
+            #[cfg(feature = "jsx")]
+            jsx_import_source: DEFAULT_JSX_IMPORT_SOURCE.to_string(),
+            unhandled_rejection_count: Cell::new(0),
         }
     }
 
@@ -151,8 +311,17 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
         self.host_data.macro_task_count.load(Ordering::Acquire) > 0
     }
 
+    /// Whether promise jobs left a rejection without a handler. Embedders can
+    /// report this without entering the CLI's process-exiting `Runtime::run` loop.
+    pub fn has_unhandled_rejections(&self) -> bool {
+        self.unhandled_rejection_count.get() > 0
+    }
+
     /// Resolve a module specifier relative to a referrer path
     fn resolve_module_specifier(&self, specifier: &str, referrer_path: &Path) -> String {
+        if let Some(path) = file_url_path(specifier) {
+            return path;
+        }
         // Try import map resolution first for bare specifiers
         if let Some(import_map) = &self.import_map
             && !specifier.starts_with("./")
@@ -160,8 +329,9 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
             && !specifier.starts_with("/")
             && !specifier.contains("://")
         {
-            // This is a bare specifier, try import map resolution
-            let base_url = referrer_path.to_string_lossy();
+            // This is a bare specifier, try import map resolution. Scopes
+            // match the importer by its absolute path.
+            let base_url = absolute_referrer(referrer_path);
             if let Some(mapped_specifier) = import_map.resolve_specifier(specifier, Some(&base_url))
             {
                 // Use the mapped specifier for resolution
@@ -180,9 +350,19 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
                 self.resolve_url_specifier(specifier, &referrer_str)
             } else {
                 // Use file path resolution for file-to-file resolution
-                self.resolve_path_specifier(specifier, referrer_path)
+                let resolved = self
+                    .resolve_path_specifier(specifier, referrer_path)
                     .to_string_lossy()
-                    .to_string()
+                    .to_string();
+                // The import map can remap a path too (`"./a.ts": "./b.ts"`).
+                let normalized = absolute_referrer(Path::new(&resolved));
+                if let Some(import_map) = &self.import_map
+                    && let Some(mapped) = import_map
+                        .remap_resolved(&normalized, Some(&absolute_referrer(referrer_path)))
+                {
+                    return mapped;
+                }
+                resolved
             }
         }
     }
@@ -208,6 +388,9 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
 
     /// Resolve a URL-based specifier (internal helper for URL-to-URL resolution)
     fn resolve_url_specifier(&self, specifier: &str, referrer_url: &str) -> String {
+        if let Some(path) = file_url_path(specifier) {
+            return path;
+        }
         if specifier.starts_with("http://") || specifier.starts_with("https://") {
             // Already a full URL
             specifier.to_string()
@@ -261,6 +444,24 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
         // HTTP URLs do not need filesystem extension resolution.
         if path_str.starts_with("http://") || path_str.starts_with("https://") {
             return Some(path);
+        }
+
+        // A compiled binary's own modules come first (see embedded.rs).
+        if crate::embedded::has_embedded_modules() {
+            let base = crate::embedded::normalize_path(&path);
+            let mut candidates = vec![base.clone()];
+            for ext in &["ts", "js", "mjs", "json"] {
+                candidates.push(base.with_extension(ext));
+                let mut name = base.as_os_str().to_os_string();
+                name.push(".");
+                name.push(ext);
+                candidates.push(PathBuf::from(name));
+            }
+            for candidate in candidates {
+                if crate::embedded::embedded_module(&candidate.to_string_lossy()).is_some() {
+                    return Some(candidate);
+                }
+            }
         }
 
         // First try the path as-is
@@ -321,6 +522,19 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
         &self.host_data
     }
 
+    fn promise_rejection_tracker(
+        &self,
+        _promise: Promise,
+        operation: PromiseRejectionTrackerOperation,
+    ) {
+        let delta = match operation {
+            PromiseRejectionTrackerOperation::Reject => 1,
+            PromiseRejectionTrackerOperation::Handle => -1,
+        };
+        self.unhandled_rejection_count
+            .set(self.unhandled_rejection_count.get() + delta);
+    }
+
     fn load_imported_module<'gc>(
         &self,
         agent: &mut Agent,
@@ -333,6 +547,62 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
         // Get the module specifier from the module request
         let specifier = module_request.specifier(agent);
         let specifier_str = specifier.to_string_lossy(agent);
+
+        // Built-in JSX runtime placeholder, only matched on the default jsxImportSource
+        #[cfg(feature = "jsx")]
+        if self.jsx_import_source == DEFAULT_JSX_IMPORT_SOURCE
+            && specifier_str.as_ref() == "andromeda:jsx/jsx-runtime"
+        {
+            let source_string = NovaString::from_str(agent, JSX_RUNTIME_SOURCE, gc);
+            let realm = agent.current_realm(gc);
+            let module_host_defined =
+                Some(std::rc::Rc::new("andromeda:jsx/jsx-runtime".to_string()) as HostDefined);
+            let result =
+                match parse_module(agent, source_string, realm, module_host_defined, None, gc) {
+                    Ok(module) => Ok(AbstractModule::from(module)),
+                    Err(errors) => Err(agent.throw_exception(
+                        ExceptionType::TypeError,
+                        format!("Failed to parse builtin andromeda:jsx-runtime: {errors:?}"),
+                        gc,
+                    )),
+                };
+            finish_loading_imported_module(agent, referrer, module_request, payload, result, gc);
+            return;
+        }
+
+        if let Some((name, source)) = BUILTIN_MODULES
+            .iter()
+            .find(|(name, _)| *name == specifier_str.as_ref())
+        {
+            let cached = self
+                .module_map
+                .borrow()
+                .get(*name)
+                .map(|module| module.get(agent, gc));
+            let result = match cached {
+                Some(module) => Ok(AbstractModule::from(module)),
+                None => {
+                    let source_string = NovaString::from_str(agent, source, gc);
+                    let realm = agent.current_realm(gc);
+                    let host_defined = Some(std::rc::Rc::new(name.to_string()) as HostDefined);
+                    match parse_module(agent, source_string, realm, host_defined, None, gc) {
+                        Ok(module) => {
+                            self.module_map
+                                .borrow_mut()
+                                .insert(name.to_string(), Global::new(agent, module.unbind()));
+                            Ok(AbstractModule::from(module))
+                        }
+                        Err(errors) => Err(agent.throw_exception(
+                            ExceptionType::TypeError,
+                            format!("Failed to parse builtin {name}: {errors:?}"),
+                            gc,
+                        )),
+                    }
+                }
+            };
+            finish_loading_imported_module(agent, referrer, module_request, payload, result, gc);
+            return;
+        }
 
         // Extract referrer information properly from Nova VM
         let referrer_info = referrer.host_defined(agent);
@@ -393,15 +663,48 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
             }
         };
 
+        // Already loaded: hand back the same record. The borrow must end before
+        // finish_loading_imported_module recurses into further loads.
+        let cache_key = module_cache_key(&final_specifier);
+        let cached = self
+            .module_map
+            .borrow()
+            .get(&cache_key)
+            .map(|module| module.get(agent, gc));
+        if let Some(module) = cached {
+            finish_loading_imported_module(
+                agent,
+                referrer,
+                module_request,
+                payload,
+                Ok(AbstractModule::from(module)),
+                gc,
+            );
+            return;
+        }
+
         // Check if this is a JSON module
         let is_json = final_specifier.ends_with(".json");
 
-        let source_text = if final_specifier.starts_with("http://")
-            || final_specifier.starts_with("https://")
+        // Read the module source - handle both file system and HTTP URLs
+        let embedded = crate::embedded::embedded_module(&final_specifier);
+        let cached_remote = if embedded.is_some() {
+            None
+        } else {
+            remote_cache_read(&final_specifier)
+        };
+        let source_text = if let Some(content) = embedded {
+            content.to_string()
+        } else if let Some(content) = cached_remote {
+            content
+        } else if final_specifier.starts_with("http://") || final_specifier.starts_with("https://")
         {
             match ureq::get(&final_specifier).call() {
                 Ok(mut response) => match response.body_mut().read_to_string() {
-                    Ok(content) => content,
+                    Ok(content) => {
+                        remote_cache_write(&final_specifier, &content);
+                        content
+                    }
                     Err(error) => {
                         let rt_err = crate::error::RuntimeError::http_module_load_error(
                             final_specifier.clone(),
@@ -479,8 +782,23 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
 
         // Parse the module with proper host_defined containing the resolved specifier
         let module_host_defined = Some(std::rc::Rc::new(final_specifier.clone()) as HostDefined);
-        match parse_module(agent, source_string, realm, module_host_defined, gc) {
+        match parse_module(
+            agent,
+            source_string,
+            realm,
+            module_host_defined,
+            #[cfg(feature = "jsx")]
+            is_jsx_specifier(&final_specifier).then_some(self.jsx_import_source.as_str()),
+            #[cfg(not(feature = "jsx"))]
+            None,
+            gc,
+        ) {
             Ok(module) => {
+                // Recorded before finishing the load, so an import cycle
+                // back to this module finds it rather than parsing it again.
+                self.module_map
+                    .borrow_mut()
+                    .insert(cache_key, Global::new(agent, module.unbind()));
                 let abstract_module = AbstractModule::from(module);
                 finish_loading_imported_module(
                     agent,
@@ -673,6 +991,10 @@ pub struct RuntimeConfig<UserMacroTask: 'static> {
     /// Optional per-iteration hook invoked inside the main run loop. See
     /// [`PreTickHook`] for semantics and threading constraints.
     pub pre_tick_hook: Option<PreTickHook<UserMacroTask>>,
+    /// Module the automatic JSX runtime imports from (`"react"` means `react/jsx-runtime`).
+    /// `None` uses `DEFAULT_JSX_IMPORT_SOURCE`.
+    #[cfg(feature = "jsx")]
+    pub jsx_import_source: Option<String>,
 }
 
 pub struct Runtime<UserMacroTask: 'static> {
@@ -702,11 +1024,16 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             })
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-        let host_hooks = if let Some(import_map) = config.import_map.clone() {
+        #[cfg_attr(not(feature = "jsx"), allow(unused_mut))]
+        let mut host_hooks = if let Some(import_map) = config.import_map.clone() {
             RuntimeHostHooks::with_import_map(host_data, base_path, import_map)
         } else {
             RuntimeHostHooks::with_base_path(host_data, base_path)
         };
+        #[cfg(feature = "jsx")]
+        if let Some(jsx_import_source) = config.jsx_import_source.clone() {
+            host_hooks.jsx_import_source = jsx_import_source;
+        }
 
         let host_hooks: &RuntimeHostHooks<UserMacroTask> = &*Box::leak(Box::new(host_hooks));
         let mut agent = GcAgent::new(
@@ -809,6 +1136,10 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             }
         }
 
+        // Entry modules still evaluating (top-level await): watched below so
+        // an error thrown after their first `await` is reported, not lost.
+        let mut entry_promises: Vec<Global<Value<'static>>> = Vec::new();
+
         // Fetch the runtime mod.ts file using a macro and add it to the paths
         for file in &self.config.files {
             let file_content = match file.read() {
@@ -832,9 +1163,22 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
                     source_text,
                     realm,
                     Some(std::rc::Rc::new(file.get_path().to_string()) as HostDefined),
+                    #[cfg(feature = "jsx")]
+                    is_jsx_specifier(file.get_path())
+                        .then_some(self.host_hooks.jsx_import_source.as_str()),
+                    #[cfg(not(feature = "jsx"))]
+                    None,
                     gc.nogc(),
                 ) {
-                    Ok(module) => module,
+                    Ok(module) => {
+                        // The entry module is in the map too, so a module
+                        // that imports it back gets this same instance.
+                        self.host_hooks.module_map.borrow_mut().insert(
+                            module_cache_key(file.get_path()),
+                            Global::new(agent, module.unbind()),
+                        );
+                        module
+                    }
                     Err(errors) => exit_with_parse_errors(
                         errors,
                         file.get_path(),
@@ -844,11 +1188,46 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
                     ),
                 };
 
-                agent
-                    .run_module(module.unbind(), None, gc.reborrow())
-                    .unbind()
-                    .map(|_| Value::Null)
+                let evaluation = agent
+                    .run_module_keeping_promise(module.unbind(), None, gc.reborrow())
+                    .unbind();
+                if let Ok(Value::Promise(promise)) = evaluation {
+                    entry_promises.push(Global::new(agent, Value::Promise(promise)));
+                }
+                evaluation.map(|_| Value::Null)
             });
+        }
+
+        // A top-level-await module fails by rejecting its evaluation promise, not with
+        // an `Err`. Drain once so a rejection on the first microtask tick registers too.
+        while let Some(job) = self.host_hooks.pop_promise_job() {
+            let _ = self.agent.run_in_realm(&self.realm_root, |agent, mut gc| {
+                job.run(agent, gc.reborrow()).unbind().map(|_| Value::Null)
+            });
+        }
+        if let Some(error) = self.entry_rejection(&entry_promises) {
+            return RuntimeOutput {
+                agent: self.agent,
+                realm_root: self.realm_root,
+                result: Err(error),
+            };
+        }
+        // A module that threw synchronously also leaves its rejected evaluation
+        // promise in the rejection count, so report the real error first.
+        if result.is_err() {
+            return RuntimeOutput {
+                agent: self.agent,
+                realm_root: self.realm_root,
+                result,
+            };
+        }
+        if self.host_hooks.unhandled_rejection_count.get() > 0 {
+            eprintln!(
+                "Uncaught (in promise) — a promise was rejected during startup and nothing \
+                 handled it. Add a `.catch()` (or `try`/`catch` around the `await`) to see \
+                 and handle the error."
+            );
+            std::process::exit(1);
         }
 
         loop {
@@ -861,6 +1240,14 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
                 });
                 // Running a job may have caused timeout deadlines to pass
                 self.host_hooks.drain_ready_timeout_jobs();
+            }
+
+            // An entry module that threw after its first `await` is uncaught too
+            if !entry_promises.is_empty()
+                && let Some(error) = self.entry_rejection(&entry_promises)
+            {
+                result = Err(error);
+                break;
             }
 
             // Pump any extension-owned event loop (e.g. winit) before we
@@ -912,6 +1299,24 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
         }
     }
 
+    /// The error an entry module's evaluation rejected with, if any has.
+    fn entry_rejection(&mut self, promises: &[Global<Value<'static>>]) -> Option<JsError<'static>> {
+        if promises.is_empty() {
+            return None;
+        }
+        self.agent.run_in_realm(&self.realm_root, |agent, gc| {
+            promises
+                .iter()
+                .find_map(|promise| match promise.get(agent, gc.nogc()) {
+                    Value::Promise(promise) => match promise.try_get_result(agent, gc.nogc()) {
+                        Some(Err(error)) => Some(error.unbind()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+        })
+    }
+
     /// Dispatch a single macro task that was already received from the channel.
     pub fn dispatch_macro_task(&mut self, task: MacroTask<UserMacroTask>) {
         match task {
@@ -941,9 +1346,25 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
     }
 
     /// Block waiting for the next macro task, then dispatch it.
+    /// Waits in slices since a fire-and-forget task may never send a message.
     pub fn handle_macro_task(&mut self) {
-        if let Ok(task) = self.config.macro_task_rx.recv() {
-            self.dispatch_macro_task(task);
+        loop {
+            match self
+                .config
+                .macro_task_rx
+                .recv_timeout(Duration::from_millis(50))
+            {
+                Ok(task) => {
+                    self.dispatch_macro_task(task);
+                    return;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if !self.host_hooks.any_pending_macro_tasks() {
+                        return;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            }
         }
     }
 

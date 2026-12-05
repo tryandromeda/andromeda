@@ -69,52 +69,81 @@ function getIndent(): string {
   return "  ".repeat(indentLevel);
 }
 
-function formatValue(value: ConsoleValue): string {
+/** Format an error as `name: message` (or its stack) plus extra own properties. */
+function formatError(error: Error, seen: Set<object>): string {
+  const stack = (error as { stack?: unknown }).stack;
+  let head = typeof stack === "string" && stack.length > 0 ? stack : String(error);
+  // A stack may start with only the message, so make sure the name is there
+  if (!head.startsWith(error.name || "Error")) head = `${error.name}: ${head}`;
+  const extra = Object.keys(error).filter((key) =>
+    key !== "name" && key !== "message" && key !== "stack"
+  );
+  const cause = (error as { cause?: unknown }).cause;
+  const parts = extra.map((key) =>
+    `${key}: ${formatNested((error as unknown as Record<string, ConsoleValue>)[key], seen)}`
+  );
+  if (cause !== undefined) parts.push(`[cause]: ${formatNested(cause as ConsoleValue, seen)}`);
+  return parts.length > 0 ? `${head} { ${parts.join(", ")} }` : head;
+}
+
+function functionLabel(value: unknown): string {
+  const funcName = (value as Record<string, unknown>).name;
+  const isClass = Function.prototype.toString.call(value).startsWith("class");
+  const label = typeof funcName === "string" && funcName ? funcName : "anonymous";
+  return isClass ? `[class ${label}]` : `[Function: ${label}]`;
+}
+
+/** Format a value nested in another. Strings are quoted, `seen` guards against cycles. */
+function formatNested(value: ConsoleValue, seen: Set<object>): string {
   if (value === null) return "null";
   if (value === undefined) return "undefined";
+  if (typeof value === "string") return `"${value}"`;
+  if (typeof value === "number" || typeof value === "boolean") return value.toString();
+  if (typeof value === "bigint") return `${value}n`;
+  if (typeof value === "symbol") return String(value);
+  if (typeof value === "function") return functionLabel(value);
+  if (typeof value !== "object") return String(value);
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  try {
+    if (value instanceof Error) return formatError(value, seen);
+    if (value instanceof Date) {
+      return isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
+    }
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => formatNested(item, seen)).join(", ")}]`;
+    }
+    if (value instanceof Map) {
+      const entries = [...value].map(([k, v]) =>
+        `${formatNested(k as ConsoleValue, seen)} => ${formatNested(v as ConsoleValue, seen)}`
+      );
+      return `Map(${value.size}) { ${entries.join(", ")} }`;
+    }
+    if (value instanceof Set) {
+      const items = [...value].map((v) => formatNested(v as ConsoleValue, seen));
+      return `Set(${value.size}) { ${items.join(", ")} }`;
+    }
+    const entries = Object.entries(value as Record<string, ConsoleValue>).map(
+      ([k, v]) => `${k}: ${formatNested(v, seen)}`,
+    );
+    const ctor = (value as { constructor?: { name?: string } }).constructor;
+    const prefix = ctor && ctor !== Object && typeof ctor.name === "string" && ctor.name ?
+      `${ctor.name} ` :
+      "";
+    return entries.length === 0 ? `${prefix}{}` : `${prefix}{ ${entries.join(", ")} }`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function formatValue(value: ConsoleValue): string {
+  // Top-level strings print as-is
   if (typeof value === "string") return value;
-  if (typeof value === "number") return value.toString();
-  if (typeof value === "boolean") return value.toString();
-  if (typeof value === "function") {
-    const funcName = (value as unknown as Record<string, unknown>).name;
-    return `[Function: ${
-      typeof funcName === "string" ? funcName : "anonymous"
-    }]`;
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map(formatValueForContainer).join(", ")}]`;
-  }
-  if (typeof value === "object") {
-    const entries = Object.entries(value as Record<string, ConsoleValue>).map((
-      [k, v],
-    ) => `${k}: ${formatValueForContainer(v)}`);
-    return `{ ${entries.join(", ")} }`;
-  }
-  return String(value);
+  return formatNested(value, new Set());
 }
 
 function formatValueForContainer(value: ConsoleValue): string {
-  if (value === null) return "null";
-  if (value === undefined) return "undefined";
-  if (typeof value === "string") return `"${value}"`; // Strings should be quoted in arrays/objects
-  if (typeof value === "number") return value.toString();
-  if (typeof value === "boolean") return value.toString();
-  if (typeof value === "function") {
-    const funcName = (value as unknown as Record<string, unknown>).name;
-    return `[Function: ${
-      typeof funcName === "string" ? funcName : "anonymous"
-    }]`;
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map(formatValueForContainer).join(", ")}]`;
-  }
-  if (typeof value === "object") {
-    const entries = Object.entries(value as Record<string, ConsoleValue>).map((
-      [k, v],
-    ) => `${k}: ${formatValueForContainer(v)}`);
-    return `{ ${entries.join(", ")} }`;
-  }
-  return String(value);
+  return formatNested(value, new Set());
 }
 
 function formatArgs(args: ConsoleValue[]): string {

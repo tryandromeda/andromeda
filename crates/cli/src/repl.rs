@@ -286,6 +286,8 @@ fn initialize_global_object(agent: &mut Agent, global_object: Object, mut gc: Gc
                 source_text,
                 agent.current_realm(gc.nogc()),
                 Some(std::rc::Rc::new(specifier.clone())),
+                // Extension files are never JSX
+                None,
                 gc.nogc(),
             ) {
                 Ok(module) => module,

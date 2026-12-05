@@ -1,7 +1,7 @@
 // JSON request/response example
 // Similar to Supabase Edge Functions examples
 
-console.log("🚀 Starting JSON request server...\n");
+console.log("Starting JSON request server...\n");
 
 interface RequestPayload {
   name: string;
@@ -58,7 +58,7 @@ Andromeda.serve(async (req) => {
   );
 });
 
-console.log("✅ Server running on http://127.0.0.1:8080/");
+console.log("Server running on http://127.0.0.1:8080/");
 console.log(
   '  Try: curl -X POST http://127.0.0.1:8080/greet -d \'{"name":"Alice"}\'',
 );

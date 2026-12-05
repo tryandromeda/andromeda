@@ -13,10 +13,12 @@ use std::{
 
 use andromeda_core::{HostData, TaskId};
 use nova_vm::{
-    ecmascript::{Function, GcAgent, RealmRoot, Value},
+    ecmascript::{GcAgent, RealmRoot, Value},
+    engine::Bindable,
     engine::Global,
 };
 
+use super::call_timer_callback;
 use crate::RuntimeMacroTask;
 
 #[derive(Default)]
@@ -38,13 +40,17 @@ impl IntervalId {
         Self(index)
     }
 
-    /// Remove and abort the interval.
+    /// Remove and abort the interval. Unknown ids are ignored, as `clearInterval` requires.
     pub fn clear_and_abort(self, host_data: &HostData<RuntimeMacroTask>) {
-        let mut host_data_storage = host_data.storage.borrow_mut();
-        let intervals_storage: &mut IntervalsStorage = host_data_storage.get_mut().unwrap();
-        let interval = intervals_storage.intervals.remove(&self).unwrap();
-        host_data.abort_macro_task(interval.task_id);
-        host_data.clear_macro_task(interval.task_id);
+        let interval = {
+            let mut host_data_storage = host_data.storage.borrow_mut();
+            let intervals_storage: &mut IntervalsStorage = host_data_storage.get_mut().unwrap();
+            intervals_storage.intervals.remove(&self)
+        };
+        if let Some(interval) = interval {
+            host_data.abort_macro_task(interval.task_id);
+            host_data.clear_macro_task(interval.task_id);
+        }
     }
 
     /// Execute the Interval callback.
@@ -54,15 +60,18 @@ impl IntervalId {
         host_data: &HostData<RuntimeMacroTask>,
         realm_root: &RealmRoot,
     ) {
-        Interval::with(host_data, &self, |interval| {
-            let global_callback = &interval.callback;
-            agent.run_in_realm(realm_root, |agent, mut gc| {
-                let callback = global_callback.get(agent, gc.nogc());
-                let callback_function: Function = callback.try_into().unwrap();
-                callback_function
-                    .call(agent, Value::Undefined, &mut [], gc.reborrow())
-                    .unwrap();
-            });
+        agent.run_in_realm(realm_root, |agent, gc| {
+            // Release the storage borrow before calling into JS, which may need it
+            let callback = {
+                let host_data_storage = host_data.storage.borrow();
+                let intervals_storage: &IntervalsStorage = host_data_storage.get().unwrap();
+            // A tick that was already queued when the interval was cleared
+                let Some(interval) = intervals_storage.intervals.get(&self) else {
+                    return;
+                };
+                interval.callback.get(agent, gc.nogc()).unbind()
+            };
+            call_timer_callback(agent, callback, gc);
         });
     }
 }
@@ -84,7 +93,8 @@ impl Interval {
     ) -> IntervalId {
         let mut host_data_storage = host_data.storage.borrow_mut();
         let intervals_storage: &mut IntervalsStorage = host_data_storage.get_mut().unwrap();
-        let id = intervals_storage.count.fetch_add(1, Ordering::Relaxed);
+        // Ids start at 1 so `clearInterval(undefined)` (0) never clears a real interval
+        let id = intervals_storage.count.fetch_add(1, Ordering::Relaxed) + 1;
         let interval_id = IntervalId(id);
         let task_id = task_id(interval_id);
         let interval = Self {
@@ -96,17 +106,5 @@ impl Interval {
         intervals_storage.intervals.insert(interval_id, interval);
 
         interval_id
-    }
-
-    /// Run a closure with a reference to the [Interval].
-    pub fn with(
-        host_data: &HostData<RuntimeMacroTask>,
-        interval_id: &IntervalId,
-        run: impl FnOnce(&Self),
-    ) {
-        let host_data_storage = host_data.storage.borrow();
-        let intervals_storage: &IntervalsStorage = host_data_storage.get().unwrap();
-        let interval = intervals_storage.intervals.get(interval_id).unwrap();
-        run(interval);
     }
 }

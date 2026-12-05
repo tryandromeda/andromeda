@@ -11,6 +11,7 @@ publish = true
 default = []
 hotpath = ["hotpath/hotpath"]
 hotpath-alloc = ["hotpath/hotpath-alloc"]
+jsx = ["nova_vm/jsx"]
 
 [dependencies]
 anyhow.workspace = true
@@ -29,4 +30,5 @@ url.workspace = true
 ureq.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 hotpath.workspace = true

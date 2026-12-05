@@ -16,15 +16,18 @@ mod file;
 #[cfg(not(feature = "virtualfs"))]
 mod fs;
 mod http;
+mod io_error;
 #[cfg(feature = "storage")]
 mod local_storage;
 mod net;
 mod process;
+mod sockets;
 #[cfg(feature = "storage")]
 mod sqlite;
 mod streams;
 mod time;
 pub mod tls;
+mod tty;
 mod url;
 #[cfg(feature = "virtualfs")]
 mod virtualfs;
@@ -53,11 +56,13 @@ pub use http::*;
 pub use local_storage::*;
 pub use net::*;
 pub use process::*;
+pub use sockets::*;
 #[cfg(feature = "storage")]
 pub use sqlite::*;
 pub use streams::*;
 pub use time::*;
 pub use tls::*;
+pub use tty::*;
 pub use url::*;
 #[cfg(feature = "virtualfs")]
 pub use virtualfs::*;

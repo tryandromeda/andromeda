@@ -38,6 +38,22 @@ interface ReadableStreamReadResult<T> {
 }
 
 const symbolForSetReader = Symbol("[[setReader]]");
+// Lets a reader drive the underlying source's pull() on demand
+const symbolForPull = Symbol("[[pull]]");
+const symbolForCancel = Symbol("[[cancel]]");
+
+// The value each errored stream was errored with. Native only keeps a message, but reads
+// must reject with the error itself.
+const storedErrors = new Map<string, unknown>();
+
+/** A native read, rethrowing the stream's own stored error if it has one. */
+function nativeRead(streamId: string): unknown {
+  try {
+    return __andromeda__.internal_readable_stream_read(streamId);
+  } catch (error) {
+    throw storedErrors.has(streamId) ? storedErrors.get(streamId) : error;
+  }
+}
 
 /**
  * ReadableStreamDefaultController
@@ -82,34 +98,26 @@ class ReadableStreamDefaultController<R = unknown> {
   }
 
   enqueue(chunk?: R): void {
-    if (chunk !== undefined) {
-      // Convert chunk to bytes string representation
-      let bytesString = "";
-      if (chunk instanceof Uint8Array) {
-        bytesString = Array.from(chunk).join(",");
-      } else if (typeof chunk === "string") {
-        const encoder = new TextEncoder();
-        const bytes = encoder.encode(chunk);
-        bytesString = Array.from(bytes).join(",");
-      } else {
-        // Try to convert to string then to bytes
-        const str = String(chunk);
-        const encoder = new TextEncoder();
-        const bytes = encoder.encode(str);
-        bytesString = Array.from(bytes).join(",");
-      }
+    if (chunk === undefined) return;
 
-      __andromeda__.internal_readable_stream_enqueue(
-        this.#streamId,
-        bytesString,
-      );
+    // Fast path: pass a Uint8Array chunk straight to the native bytes op
+    if (chunk instanceof Uint8Array) {
+      __andromeda__.internal_readable_stream_enqueue_bytes(this.#streamId, chunk);
+      return;
     }
+
+    // Other chunks: encode to bytes first
+    const bytes = typeof chunk === "string"
+      ? new TextEncoder().encode(chunk)
+      : new TextEncoder().encode(String(chunk));
+    __andromeda__.internal_readable_stream_enqueue_bytes(this.#streamId, bytes);
   }
 
   error(e?: unknown): void {
     const errorMessage = e instanceof Error ?
       e.message :
       String(e || "Stream error");
+    if (!storedErrors.has(this.#streamId)) storedErrors.set(this.#streamId, e);
     __andromeda__.internal_readable_stream_error(this.#streamId, errorMessage);
   }
 }
@@ -135,65 +143,52 @@ class ReadableStreamDefaultReader<R = unknown> {
     return this.#closed;
   }
 
-  async cancel(_reason?: unknown): Promise<void> {
+  async cancel(reason?: unknown): Promise<void> {
+    // Run the source's cancel() (e.g. close a socket) before cancelling the backing stream
+    (this.#stream as unknown as {
+      [symbolForCancel]: (reason?: unknown) => void;
+    })[symbolForCancel](reason);
     __andromeda__.internal_readable_stream_cancel(this.#streamId);
   }
 
   async read(): Promise<ReadableStreamReadResult<R>> {
-    const result = __andromeda__.internal_readable_stream_read(this.#streamId);
+    let result = nativeRead(this.#streamId);
 
-    if (result === "done") {
+    // The op returns "" when the stream is open but empty. Drive the source's pull()
+    // and re-read, bounded so a pull that never enqueues can't spin forever.
+    let emptyPulls = 0;
+    while (result === "") {
+      const pulled = await (this.#stream as unknown as {
+        [symbolForPull]: () => Promise<boolean>;
+      })[symbolForPull]();
+      if (!pulled) break; // no pull source, or stream closed/errored
+      result = nativeRead(this.#streamId);
+      if (result === "") {
+        if (++emptyPulls >= 1024) break; // defensive: source not progressing
+      } else {
+        emptyPulls = 0;
+      }
+    }
+
+    // Sentinels are strings, data chunks are Uint8Arrays
+    if (result === "done" || result === "" || result === undefined) {
       return { done: true, value: undefined as unknown as R };
     }
 
-    if (result === "") {
-      // TODO Wait for data instead of reporting completion immediately.
-      return { done: true, value: undefined as unknown as R };
-    }
-
-    // Convert bytes string back to appropriate type
-    const bytes = result.split(",").map((b: string) => parseInt(b, 10))
-      .filter((b: number) => !isNaN(b));
-    const uint8Array = new Uint8Array(bytes);
-
-    // Try to decode as text first
-    try {
-      const decoder = new TextDecoder();
-      const text = decoder.decode(uint8Array);
-      return { done: false, value: text as unknown as R };
-    } catch {
-      // If decoding fails, return the raw bytes
-      return { done: false, value: uint8Array as unknown as R };
-    }
+    // Don't decode to text here: it corrupts binary and split UTF-8 chunks
+    return { done: false, value: result as unknown as R };
   }
 
   // Synchronous read method for testing
   readSync(): ReadableStreamReadResult<R> {
-    const result = __andromeda__.internal_readable_stream_read(this.#streamId);
+    const result = nativeRead(this.#streamId);
 
-    if (result === "done") {
+    if (result === "done" || result === "" || result === undefined) {
       return { done: true, value: undefined as unknown as R };
     }
 
-    if (result === "") {
-      // No data available yet
-      return { done: true, value: undefined as unknown as R };
-    }
-
-    // Convert bytes string back to appropriate type
-    const bytes = result.split(",").map((b: string) => parseInt(b, 10))
-      .filter((b: number) => !isNaN(b));
-    const uint8Array = new Uint8Array(bytes);
-
-    // Try to decode as text first
-    try {
-      const decoder = new TextDecoder();
-      const text = decoder.decode(uint8Array);
-      return { done: false, value: text as unknown as R };
-    } catch {
-      // If decoding fails, return the raw bytes
-      return { done: false, value: uint8Array as unknown as R };
-    }
+    // result is the chunk bytes as a Uint8Array
+    return { done: false, value: result as unknown as R };
   }
 
   releaseLock(): void {
@@ -214,6 +209,12 @@ class ReadableStream<R = unknown> {
   #streamId: string;
   #controller: ReadableStreamDefaultController<R> | null = null;
   #reader: ReadableStreamDefaultReader<R> | null = null;
+  // The source's pull(), and the in-flight pull promise shared by concurrent reads
+  #pull: ((controller: any) => unknown) | null = null;
+  #pullPromise: Promise<void> | null = null;
+  // The source's cancel(), run at most once when the stream is cancelled
+  #cancel: ((reason?: unknown) => unknown) | null = null;
+  #cancelled = false;
 
   constructor(
     underlyingSource?:
@@ -258,6 +259,14 @@ class ReadableStream<R = unknown> {
         this.#streamId,
         this,
       );
+  // Keep the source's pull(), bound to the source, so read() can drive it
+      const src = underlyingSource as ReadableStreamUnderlyingSource<R> | undefined;
+      if (src && typeof src.pull === "function") {
+        this.#pull = src.pull.bind(src);
+      }
+      if (src && typeof (src as any).cancel === "function") {
+        this.#cancel = (src as any).cancel.bind(src);
+      }
     }
 
     if (underlyingSource?.start) {
@@ -292,6 +301,47 @@ class ReadableStream<R = unknown> {
     this.#reader = reader;
   }
 
+  // Called by a reader when its queue is empty. Returns false if there's no pull source
+  // or the pull failed (which errors the stream). Concurrent reads share one pull.
+  async [symbolForPull](): Promise<boolean> {
+    if (!this.#pull) return false;
+    if (this.#pullPromise) {
+      // A pull is already in flight, so await it
+      try {
+        await this.#pullPromise;
+      } catch {
+        return false;
+      }
+      return true;
+    }
+    const controller = this.#controller;
+    this.#pullPromise = (async () => {
+      await this.#pull!(controller);
+    })();
+    try {
+      await this.#pullPromise;
+    } catch (error) {
+      this.#controller?.error(error);
+      this.#pullPromise = null;
+      return false;
+    }
+    this.#pullPromise = null;
+    return true;
+  }
+
+  // Run the source's cancel() exactly once. Errors from it are swallowed.
+  [symbolForCancel](reason?: unknown): void {
+    if (this.#cancelled) return;
+    this.#cancelled = true;
+    if (!this.#cancel) return;
+    try {
+      const result = this.#cancel(reason);
+      if (result instanceof Promise) result.catch(() => {});
+    } catch {
+      // A throwing cancel() must not break stream cancellation
+    }
+  }
+
   get locked(): boolean {
     try {
       const state = __andromeda__.internal_stream_get_state(this.#streamId);
@@ -302,8 +352,9 @@ class ReadableStream<R = unknown> {
     }
   }
 
-  cancel(_reason?: unknown): Promise<void> {
+  cancel(reason?: unknown): Promise<void> {
     return new Promise((resolve) => {
+      this[symbolForCancel](reason);
       __andromeda__.internal_readable_stream_cancel(this.#streamId);
       resolve();
     });
@@ -474,40 +525,120 @@ class ReadableStream<R = unknown> {
   }
 
   tee(): [ReadableStream<R>, ReadableStream<R>] {
+    // WHATWG "tee a readable stream": one reader feeds both branches, and the source
+    // is cancelled only once both branches are.
     if (this.locked) {
       throw new TypeError("ReadableStream is already locked");
     }
 
-    try {
-      // Use the backend tee operation
-      const result = __andromeda__.internal_readable_stream_tee(this.#streamId);
-      const [stream1Id, stream2Id] = result.split(",");
+    const reader = this.getReader() as ReadableStreamDefaultReader<R>;
+    let c1: any = null;
+    let c2: any = null;
+    let sourceReading = false;
+    let closed = false;
+    let canceled1 = false;
+    let canceled2 = false;
+    let reason1: unknown;
+    let reason2: unknown;
+    // Per-branch waiters: a branch's pull() resolves only once it actually has a chunk
+    // (or is closed/errored), so overlapping reads don't resolve empty.
+    const waiters1: Array<() => void> = [];
+    const waiters2: Array<() => void> = [];
+    const wake = (arr: Array<() => void>) => {
+      while (arr.length) {
+        const r = arr.shift();
+        try {
+          r?.();
+        } catch (_e) { /* ignore */ }
+      }
+    };
 
-      // Create two new ReadableStream instances using the existing stream IDs
-      const stream1 = Object.create(ReadableStream.prototype);
-      const stream2 = Object.create(ReadableStream.prototype);
+    // Read at most one chunk from the source and give it to both branches
+    const pumpOnce = async (): Promise<void> => {
+      if (sourceReading || closed) return;
+      sourceReading = true;
+      let result: ReadableStreamReadResult<R>;
+      try {
+        result = await reader.read();
+      } catch (error) {
+        closed = true;
+        sourceReading = false;
+        if (!canceled1) c1?.error(error);
+        if (!canceled2) c2?.error(error);
+        wake(waiters1);
+        wake(waiters2);
+        return;
+      }
+      if (result.done) {
+        closed = true;
+        sourceReading = false;
+        if (!canceled1) c1?.close();
+        if (!canceled2) c2?.close();
+        wake(waiters1);
+        wake(waiters2);
+        return;
+      }
+      if (!canceled1) c1?.enqueue(result.value);
+      if (!canceled2) c2?.enqueue(result.value);
+      sourceReading = false;
+      // Both branches have the chunk, wake any waiters
+      wake(waiters1);
+      wake(waiters2);
+    };
 
-      // Set up the internal state for both streams
-      // deno-lint-ignore no-explicit-any
-      (stream1 as any).#streamId = stream1Id;
-      // deno-lint-ignore no-explicit-any
-      (stream1 as any).#controller = null;
-      // deno-lint-ignore no-explicit-any
-      (stream1 as any).#reader = null;
+    const branchPull = (waiters: Array<() => void>): Promise<void> => {
+      return new Promise<void>((resolve) => {
+        if (closed) {
+          resolve();
+          return;
+        }
+        waiters.push(resolve);
+        pumpOnce();
+      });
+    };
 
-      // deno-lint-ignore no-explicit-any
-      (stream2 as any).#streamId = stream2Id;
-      // deno-lint-ignore no-explicit-any
-      (stream2 as any).#controller = null;
-      // deno-lint-ignore no-explicit-any
-      (stream2 as any).#reader = null;
+    const maybeCancelSource = () => {
+      if (canceled1 && canceled2) {
+        // Stop pumping and cancel the source once both branches gave up
+        closed = true;
+        try {
+          reader.cancel(reason1 !== undefined ? reason1 : reason2);
+        } catch (_e) { /* ignore */ }
+      }
+    };
 
-      return [stream1 as ReadableStream<R>, stream2 as ReadableStream<R>];
-    } catch {
-      const stream1 = new ReadableStream<R>();
-      const stream2 = new ReadableStream<R>();
-      return [stream1, stream2];
-    }
+    const branch1 = new ReadableStream<R>({
+      // deno-lint-ignore no-explicit-any
+      start(controller: any) {
+        c1 = controller;
+      },
+      pull() {
+        return branchPull(waiters1);
+      },
+      cancel(reason?: unknown) {
+        canceled1 = true;
+        reason1 = reason;
+        wake(waiters1);
+        maybeCancelSource();
+      },
+    });
+    const branch2 = new ReadableStream<R>({
+      // deno-lint-ignore no-explicit-any
+      start(controller: any) {
+        c2 = controller;
+      },
+      pull() {
+        return branchPull(waiters2);
+      },
+      cancel(reason?: unknown) {
+        canceled2 = true;
+        reason2 = reason;
+        wake(waiters2);
+        maybeCancelSource();
+      },
+    });
+
+    return [branch1, branch2];
   }
 
   [Symbol.asyncIterator](): AsyncIterator<R> {
@@ -636,6 +767,7 @@ class ReadableByteStreamController {
     const errorMessage = e instanceof Error ?
       e.message :
       String(e || "Byte stream error");
+    if (!storedErrors.has(this.#streamId)) storedErrors.set(this.#streamId, e);
     __andromeda__.internal_readable_stream_error(this.#streamId, errorMessage);
   }
 }

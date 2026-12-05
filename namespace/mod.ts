@@ -223,6 +223,21 @@ function bytesToBinaryString(data: Uint8Array): string {
   return out;
 }
 
+// VirtualFS still returns its file bytes as hex while the native filesystem
+// returns Uint8Array directly. Keep the decoder as a compatibility fallback.
+function hexToBytes(hex: string): Uint8Array {
+  const len = hex.length >> 1;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = parseInt(hex.substr(i * 2, 2), 16);
+  }
+  return out;
+}
+
+function fileReadResultToBytes(result: Uint8Array | string): Uint8Array {
+  return result instanceof Uint8Array ? result : hexToBytes(result);
+}
+
 type CronScheduleExpression =
   | number
   | { exact: number | number[] }
@@ -399,14 +414,586 @@ function cronScheduleToString(schedule: CronScheduleObject): string {
   return `${minute} ${hour} ${dayOfMonth} ${month} ${dayOfWeek}`;
 }
 
+
+const ERROR_NAMES = [
+  "AddrInUse", "AddrNotAvailable", "AlreadyExists", "BadResource",
+  "BrokenPipe", "Busy", "ConnectionAborted", "ConnectionRefused",
+  "ConnectionReset", "FilesystemLoop", "Http", "Interrupted", "InvalidData",
+  "IsADirectory", "NetworkUnreachable", "NotADirectory", "NotCapable",
+  "NotConnected", "NotFound", "NotSupported", "PermissionDenied", "TimedOut",
+  "UnexpectedEof", "WouldBlock", "WriteZero",
+] as const;
+
+type ErrorClass = new (message?: string, options?: ErrorOptions) => Error;
+
+const errors: Record<string, ErrorClass> = {};
+for (const name of ERROR_NAMES) {
+  const ErrorKind = class extends Error {
+    constructor(message?: string, options?: ErrorOptions) {
+      super(message, options);
+      this.name = name;
+    }
+  };
+  // Its own `name` (`NotFound`, …), for stack traces and `constructor.name`.
+  Object.defineProperty(ErrorKind, "name", { value: name });
+  errors[name] = ErrorKind;
+}
+
+/** "<Kind>: message" (or an Error carrying it) → the matching error class. */
+function ioError(error: unknown): Error {
+  const text = error instanceof Error ? error.message : String(error);
+  const colon = text.indexOf(": ");
+  const kind = colon === -1 ? "" : text.slice(0, colon);
+  const message = colon === -1 ? text : text.slice(colon + 2);
+  if (kind in errors) return new errors[kind](message);
+  if (kind === "TypeError") return new TypeError(message);
+  if (error instanceof Error) return error;
+  return new Error(kind === "Error" ? message : text);
+}
+
+/** A Uint8Array over exactly these bytes (the ops take whole arrays). */
+function exactBytes(data: Uint8Array): Uint8Array {
+  return data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ?
+    data :
+    data.slice();
+}
+
+/** Attaches `using` support where the engine has `Symbol.dispose`. */
+function disposable(klass: { prototype: { close(): void } }): void {
+  const dispose = (Symbol as unknown as { dispose?: symbol }).dispose;
+  if (typeof dispose === "symbol") {
+    Object.defineProperty(klass.prototype, dispose, {
+      value(this: { close(): void }) {
+        this.close();
+      },
+      configurable: true,
+      writable: true,
+    });
+  }
+}
+
+async function fsOp<T = string>(op: string, ...args: unknown[]): Promise<T> {
+  try {
+    return await __andromeda__.fs_op(op, ...args);
+  } catch (error) {
+    throw ioError(error);
+  }
+}
+
+function fsOpSync<T = string>(op: string, ...args: unknown[]): T {
+  try {
+    return __andromeda__.fs_op_sync(op, ...args);
+  } catch (error) {
+    throw ioError(error);
+  }
+}
+
+/** Where `seek` counts from (with reverse lookup). */
+const SeekMode = Object.freeze({
+  Start: 0,
+  Current: 1,
+  End: 2,
+  0: "Start",
+  1: "Current",
+  2: "End",
+}) as {
+  readonly Start: 0;
+  readonly Current: 1;
+  readonly End: 2;
+  readonly [n: number]: string;
+};
+
+/** Information about a file. */
+interface FileInfo {
+  isFile: boolean;
+  isDirectory: boolean;
+  isSymlink: boolean;
+  size: number;
+  mtime: Date | null;
+  atime: Date | null;
+  birthtime: Date | null;
+  ctime: Date | null;
+  dev: number;
+  ino: number | null;
+  mode: number | null;
+  nlink: number | null;
+  uid: number | null;
+  gid: number | null;
+  rdev: number | null;
+  blksize: number | null;
+  blocks: number | null;
+  isBlockDevice: boolean | null;
+  isCharDevice: boolean | null;
+  isFifo: boolean | null;
+  isSocket: boolean | null;
+}
+
+function fileInfo(json: string): FileInfo {
+  const raw = JSON.parse(json);
+  const date = (ms: number | null) => ms === null ? null : new Date(ms);
+  return {
+    ...raw,
+    mtime: date(raw.mtime),
+    atime: date(raw.atime),
+    birthtime: date(raw.birthtime),
+    ctime: date(raw.ctime),
+  };
+}
+
+/** An entry from `readDir`. */
+interface DirEntry {
+  name: string;
+  isFile: boolean;
+  isDirectory: boolean;
+  isSymlink: boolean;
+}
+
+/** Options for `open`. With no options a file opens for reading. */
+interface OpenOptions {
+  read?: boolean;
+  write?: boolean;
+  append?: boolean;
+  truncate?: boolean;
+  create?: boolean;
+  createNew?: boolean;
+  mode?: number;
+}
+
+/** Seconds since the epoch, from seconds or a Date. */
+function epochSeconds(time: number | Date): number {
+  return time instanceof Date ? time.getTime() / 1000 : time;
+}
+
+const kFile = Symbol("FsFile");
+
+/** An open file. Get one from `Andromeda.open`. */
+class FsFile {
+  #rid: number;
+  #readable: ReadableStream<Uint8Array> | null = null;
+  #writable: WritableStream<Uint8Array> | null = null;
+
+  constructor(token: symbol, rid: number) {
+    if (token !== kFile) {
+      throw new TypeError("FsFile cannot be constructed; use Andromeda.open");
+    }
+    this.#rid = rid;
+  }
+
+  /**
+   * Reads up to `p.length` bytes into `p`. Resolves with how many were read
+   * (which may be fewer, and 0 isn't the end), or null at end of file.
+   */
+  async read(p: Uint8Array): Promise<number | null> {
+    if (p.length === 0) return 0;
+    const chunk = await fsOp<Uint8Array>("read", this.#rid, p.length);
+    if (chunk.length === 0) return null;
+    p.set(chunk);
+    return chunk.length;
+  }
+
+  readSync(p: Uint8Array): number | null {
+    if (p.length === 0) return 0;
+    const chunk = fsOpSync<Uint8Array>("read", this.#rid, p.length);
+    if (chunk.length === 0) return null;
+    p.set(chunk);
+    return chunk.length;
+  }
+
+  /** Writes from `p`, resolving with how many bytes were written (maybe fewer). */
+  async write(p: Uint8Array): Promise<number> {
+    return Number(await fsOp("write", this.#rid, exactBytes(p)));
+  }
+
+  writeSync(p: Uint8Array): number {
+    return Number(fsOpSync("write", this.#rid, exactBytes(p)));
+  }
+
+  /** Moves the file position; resolves with the new position from the start. */
+  async seek(offset: number | bigint, whence: number): Promise<number> {
+    return Number(await fsOp("seek", this.#rid, String(offset), whence));
+  }
+
+  seekSync(offset: number | bigint, whence: number): number {
+    return Number(fsOpSync("seek", this.#rid, String(offset), whence));
+  }
+
+  async stat(): Promise<FileInfo> {
+    return fileInfo(await fsOp("fstat", this.#rid));
+  }
+
+  statSync(): FileInfo {
+    return fileInfo(fsOpSync("fstat", this.#rid));
+  }
+
+  /** Truncates (or extends) the file to `len` bytes; no `len` empties it. */
+  async truncate(len = 0): Promise<void> {
+    await fsOp("ftruncate", this.#rid, len);
+  }
+
+  truncateSync(len = 0): void {
+    fsOpSync("ftruncate", this.#rid, len);
+  }
+
+  /** Flushes data and metadata to disk. */
+  async sync(): Promise<void> {
+    await fsOp("fsync", this.#rid);
+  }
+
+  syncSync(): void {
+    fsOpSync("fsync", this.#rid);
+  }
+
+  /** Flushes data (not metadata) to disk. */
+  async syncData(): Promise<void> {
+    await fsOp("fdatasync", this.#rid);
+  }
+
+  syncDataSync(): void {
+    fsOpSync("fdatasync", this.#rid);
+  }
+
+  /** Sets access and modification times (seconds since the epoch, or Dates). */
+  async utime(atime: number | Date, mtime: number | Date): Promise<void> {
+    await fsOp("futime", this.#rid, epochSeconds(atime), epochSeconds(mtime));
+  }
+
+  utimeSync(atime: number | Date, mtime: number | Date): void {
+    fsOpSync("futime", this.#rid, epochSeconds(atime), epochSeconds(mtime));
+  }
+
+  /** Closes the file. */
+  close(): void {
+    fsOpSync("close", this.#rid);
+  }
+
+  /** The file's contents as a stream. Reading to the end or cancelling closes the file. */
+  get readable(): ReadableStream<Uint8Array> {
+    this.#readable ??= new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        const buffer = new Uint8Array(65536);
+        const n = await this.read(buffer);
+        if (n === null) {
+          this.close();
+          controller.close();
+        } else {
+          controller.enqueue(buffer.subarray(0, n));
+        }
+      },
+      cancel: () => this.close(),
+    });
+    return this.#readable;
+  }
+
+  /** A stream whose chunks are written to the file. Closing or aborting it closes the file. */
+  get writable(): WritableStream<Uint8Array> {
+    this.#writable ??= new WritableStream<Uint8Array>({
+      write: async (chunk) => {
+        let written = 0;
+        while (written < chunk.length) {
+          written += await this.write(chunk.subarray(written));
+        }
+      },
+      close: () => this.close(),
+      abort: () => this.close(),
+    });
+    return this.#writable;
+  }
+}
+disposable(FsFile);
+
+/** Legacy `openSync(path, "r" | "w" | "a" | "r+" ...)` mode strings. */
+function legacyOpenOptions(mode: string): OpenOptions {
+  switch (mode) {
+    case "r":
+      return { read: true };
+    case "r+":
+      return { read: true, write: true };
+    case "w":
+      return { write: true, create: true, truncate: true };
+    case "w+":
+      return { read: true, write: true, create: true, truncate: true };
+    case "a":
+      return { append: true, create: true };
+    case "a+":
+      return { read: true, append: true, create: true };
+    default:
+      throw new TypeError(`Invalid open mode: ${mode}`);
+  }
+}
+
+function openOptionsJson(options: OpenOptions | string | undefined): string {
+  const resolved = typeof options === "string" ?
+    legacyOpenOptions(options) :
+    options ?? { read: true };
+  return JSON.stringify(resolved);
+}
+
+/** A socket address: TCP host and port, or a Unix socket path. */
+type Addr =
+  | { transport: "tcp"; hostname: string; port: number }
+  | { transport: "unix"; path: string };
+
+/** "127.0.0.1:22" or "[::1]:22" → a NetAddr. */
+function parseNetAddr(text: string): Addr {
+  const colon = text.lastIndexOf(":");
+  const host = text.slice(0, colon);
+  return {
+    transport: "tcp",
+    hostname: host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host,
+    port: Number(text.slice(colon + 1)),
+  };
+}
+
+function checkPort(port: unknown): number {
+  if (!Number.isInteger(port) || (port as number) < 0 || (port as number) > 65535) {
+    throw new TypeError(`Invalid port: ${String(port)}`);
+  }
+  return port as number;
+}
+
+interface SocketJson {
+  rid: number;
+  localAddr: string;
+  remoteAddr: string;
+  alpn: string | null;
+}
+
+async function socketOp<T>(op: string, ...args: unknown[]): Promise<T> {
+  try {
+    return await __andromeda__[op](...args);
+  } catch (error) {
+    throw ioError(error);
+  }
+}
+
+const kConn = Symbol("Conn");
+const kRid = Symbol("rid");
+const kDetach = Symbol("detach");
+
+/**
+ * A connection: TCP or Unix-domain, optionally TLS.
+ */
+class Conn {
+  #rid: number;
+  #closed = false;
+  #alpn: string | null;
+  #tls: boolean;
+  #readable: ReadableStream<Uint8Array> | null = null;
+  #writable: WritableStream<Uint8Array> | null = null;
+  /** This end's address. */
+  readonly localAddr: Addr;
+  /** The peer's address. */
+  readonly remoteAddr: Addr;
+
+  constructor(token: symbol, info: SocketJson, transport: "tcp" | "unix", tls: boolean, path?: string) {
+    if (token !== kConn) {
+      throw new TypeError("Conn cannot be constructed; use Andromeda.connect or listen");
+    }
+    this.#rid = info.rid;
+    this.#alpn = info.alpn;
+    this.#tls = tls;
+    if (transport === "unix") {
+      this.localAddr = { transport: "unix", path: info.localAddr };
+      this.remoteAddr = { transport: "unix", path: info.remoteAddr || path || "" };
+    } else {
+      this.localAddr = parseNetAddr(info.localAddr);
+      this.remoteAddr = parseNetAddr(info.remoteAddr);
+    }
+  }
+
+  get [kRid](): number {
+    return this.#rid;
+  }
+
+  /** Hands the connection over (startTls): this object stops using it. */
+  [kDetach](): void {
+    this.#closed = true;
+  }
+
+  /**
+   * Reads up to `p.length` bytes into `p`. Resolves with how many were read,
+   * or null once the peer has finished sending (or the connection was closed).
+   */
+  async read(p: Uint8Array): Promise<number | null> {
+    if (this.#closed) return null;
+    if (p.length === 0) return 0;
+    let chunk: Uint8Array;
+    try {
+      chunk = await __andromeda__.socket_read(this.#rid, p.length);
+    } catch (error) {
+      if (this.#closed) return null;
+      throw ioError(error);
+    }
+    if (chunk.length === 0) return null;
+    p.set(chunk);
+    return chunk.length;
+  }
+
+  /** Writes all of `p`, resolving with its length once it's sent. */
+  async write(p: Uint8Array): Promise<number> {
+    if (this.#closed) throw new errors.BadResource("The connection is closed");
+    if (p.length === 0) return 0;
+    return Number(await socketOp("socket_write", this.#rid, exactBytes(p)));
+  }
+
+  /** Stops sending (half-close); the peer sees end of stream, and reading still works. */
+  async closeWrite(): Promise<void> {
+    await socketOp("socket_close_write", this.#rid);
+  }
+
+  /** Closes the connection. Safe to call more than once. */
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    __andromeda__.socket_close(this.#rid);
+  }
+
+  /**
+   * Turns Nagle's algorithm off (true, the default) or on. Plain TCP only;
+   * TLS and Unix connections ignore it.
+   */
+  setNoDelay(noDelay = true): void {
+    __andromeda__.socket_set_nodelay(this.#rid, noDelay);
+  }
+
+  /** TLS connections: the result of the handshake (already complete when connected). */
+  handshake(): Promise<{ alpnProtocol: string | null }> {
+    if (!this.#tls) return Promise.reject(new TypeError("Not a TLS connection"));
+    return Promise.resolve({ alpnProtocol: this.#alpn });
+  }
+
+  /** The bytes the peer sends. Closes when the peer stops sending; cancelling closes the connection. */
+  get readable(): ReadableStream<Uint8Array> {
+    this.#readable ??= new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        const buffer = new Uint8Array(65536);
+        const n = await this.read(buffer);
+        if (n === null) controller.close();
+        else controller.enqueue(buffer.subarray(0, n));
+      },
+      cancel: () => this.close(),
+    });
+    return this.#readable;
+  }
+
+  /**
+   * Chunks written here go to the peer. Closing or aborting it closes the
+   * connection (use `closeWrite()` to half-close).
+   */
+  get writable(): WritableStream<Uint8Array> {
+    this.#writable ??= new WritableStream<Uint8Array>({
+      write: async (chunk) => {
+        await this.write(chunk);
+      },
+      close: () => this.close(),
+      abort: () => this.close(),
+    });
+    return this.#writable;
+  }
+}
+disposable(Conn);
+
+/** A listening socket. Iterate it to accept connections until it's closed. */
+class Listener {
+  #rid: number;
+  #closed = false;
+  #transport: "tcp" | "unix";
+  /** The address it's listening on (with the real port when 0 was asked for). */
+  readonly addr: Addr;
+
+  constructor(token: symbol, rid: number, addr: string, transport: "tcp" | "unix") {
+    if (token !== kConn) {
+      throw new TypeError("Listener cannot be constructed; use Andromeda.listen");
+    }
+    this.#rid = rid;
+    this.#transport = transport;
+    this.addr = transport === "unix" ? { transport: "unix", path: addr } : parseNetAddr(addr);
+  }
+
+  /** Waits for the next connection. Rejects with BadResource once the listener is closed. */
+  async accept(): Promise<Conn> {
+    if (this.#closed) throw new errors.BadResource("Listener has been closed");
+    const info: SocketJson = JSON.parse(await socketOp("socket_accept", this.#rid));
+    const path = this.#transport === "unix" ? (this.addr as { path: string }).path : undefined;
+    return new Conn(kConn, info, this.#transport, false, path);
+  }
+
+  /** Stops listening; a pending accept rejects and iteration ends. */
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    __andromeda__.socket_listener_close(this.#rid);
+  }
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<Conn> {
+    while (!this.#closed) {
+      try {
+        yield await this.accept();
+      } catch (error) {
+        if (this.#closed) return;
+        throw error;
+      }
+    }
+  }
+}
+disposable(Listener);
+
+/** TLS settings shared by `connectTls` and `startTls`. */
+interface TlsSettings {
+  /** Extra trusted CA certificates (PEM), on top of the bundled Mozilla roots. */
+  caCerts?: string[];
+  /** ALPN protocols to offer, e.g. ["h2", "http/1.1"]. */
+  alpnProtocols?: string[];
+  /**
+   * Name to verify the certificate against and send as SNI, when it differs
+   * from `hostname`.
+   */
+  serverName?: string;
+}
+
+function tlsJson(settings: TlsSettings): string {
+  return JSON.stringify({
+    serverName: settings.serverName,
+    alpn: settings.alpnProtocols ?? [],
+    caCerts: settings.caCerts ?? [],
+  });
+}
+
 /**
  * Andromeda namespace for the Andromeda runtime.
  */
 const Andromeda = {
   /**
-   * The `args` property contains the command-line arguments passed to the program.
+   * The arguments passed to the script: everything after its path on
+   * `andromeda run`.
    */
   args: __andromeda__.internal_get_cli_args(),
+
+  /** The Andromeda runtime version from Cargo.toml. */
+  version: __andromeda__.internal_get_version() as string,
+
+  /** Locate the executable running this process. */
+  execPath(): string {
+    return __andromeda__.internal_get_exec_path() as string;
+  },
+
+  /**
+   * The cwd function returns the current working directory as an absolute path.
+   *
+   * @example
+   * ```ts
+   * console.log(Andromeda.cwd());
+   * ```
+   */
+  cwd(): string {
+    const result = __andromeda__.internal_get_cwd() as string;
+    if (result.startsWith("Error:")) {
+      throw new Error(result);
+    }
+    return result;
+  },
+
+
 
   // File operations
   /**
@@ -419,6 +1006,9 @@ const Andromeda = {
    * ```
    */
   readTextFileSync(path: string): string {
+    if (typeof __andromeda__.fs_op_sync === "function") {
+      return fsOpSync("readTextFile", path);
+    }
     return __andromeda__.internal_read_text_file(path);
   },
 
@@ -432,6 +1022,9 @@ const Andromeda = {
    * ```
    */
   async readTextFile(path: string): Promise<string> {
+    if (typeof __andromeda__.fs_op === "function") {
+      return await fsOp("readTextFile", path);
+    }
     return await __andromeda__.internal_read_text_file_async(path);
   },
 
@@ -444,6 +1037,10 @@ const Andromeda = {
    * ```
    */
   writeTextFileSync(path: string, data: string): void {
+    if (typeof __andromeda__.fs_op_sync === "function") {
+      fsOpSync("writeTextFile", path, data);
+      return;
+    }
     __andromeda__.internal_write_text_file(path, data);
   },
 
@@ -456,6 +1053,10 @@ const Andromeda = {
    * ```
    */
   async writeTextFile(path: string, data: string): Promise<void> {
+    if (typeof __andromeda__.fs_op === "function") {
+      await fsOp("writeTextFile", path, data);
+      return;
+    }
     await __andromeda__.internal_write_text_file_async(path, data);
   },
 
@@ -469,7 +1070,14 @@ const Andromeda = {
    * ```
    */
   readFileSync(path: string): Uint8Array {
-    return __andromeda__.internal_read_file(path);
+    if (typeof __andromeda__.fs_op_sync === "function") {
+      return fsOpSync<Uint8Array>("readFile", path);
+    }
+    const result = __andromeda__.internal_read_file(path);
+    if (typeof result === "string" && result.startsWith("Error:")) {
+      throw new Error(result);
+    }
+    return fileReadResultToBytes(result);
   },
 
   /**
@@ -482,7 +1090,14 @@ const Andromeda = {
    * ```
    */
   async readFile(path: string): Promise<Uint8Array> {
-    return await __andromeda__.internal_read_file_async(path);
+    if (typeof __andromeda__.fs_op === "function") {
+      return await fsOp<Uint8Array>("readFile", path);
+    }
+    const result = await __andromeda__.internal_read_file_async(path);
+    if (typeof result === "string" && result.startsWith("Error:")) {
+      throw new Error(result);
+    }
+    return fileReadResultToBytes(result);
   },
 
   /**
@@ -495,6 +1110,10 @@ const Andromeda = {
    * ```
    */
   writeFileSync(path: string, data: Uint8Array): void {
+    if (typeof __andromeda__.fs_op_sync === "function") {
+      fsOpSync("writeFile", path, exactBytes(data));
+      return;
+    }
     __andromeda__.internal_write_file(path, bytesToBinaryString(data));
   },
 
@@ -508,6 +1127,10 @@ const Andromeda = {
    * ```
    */
   async writeFile(path: string, data: Uint8Array): Promise<void> {
+    if (typeof __andromeda__.fs_op === "function") {
+      await fsOp("writeFile", path, exactBytes(data));
+      return;
+    }
     await __andromeda__.internal_write_file_async(
       path,
       bytesToBinaryString(data),
@@ -515,40 +1138,54 @@ const Andromeda = {
   },
 
   /**
-   * The openSync function opens a file and returns a file descriptor.
+   * Opens a file. With no options the file opens for
+   * reading. (The old mode strings, "r", "w", "a", "r+"…, still work.)
    *
    * @example
    * ```ts
-   * const fd = Andromeda.openSync("hello.txt", "r");
-   * console.log("File descriptor:", fd);
+   * using file = Andromeda.openSync("log.txt", { append: true, create: true });
+   * file.writeSync(new TextEncoder().encode("hello\n"));
    * ```
    */
-  openSync(path: string, mode: string): number {
-    return __andromeda__.internal_open_file(path, mode);
+  openSync(path: string, options?: OpenOptions | string): FsFile {
+    return new FsFile(kFile, Number(fsOpSync("open", path, openOptionsJson(options))));
   },
 
   /**
-   * The createSync function creates a new file in the file system.
+   * Opens a file. With no options the file opens for reading.
    *
    * @example
    * ```ts
-   * Andromeda.createSync("hello.txt");
+   * const file = await Andromeda.open("data.bin");
+   * const buffer = new Uint8Array(16);
+   * await file.seek(100, Andromeda.SeekMode.Start);
+   * const n = await file.read(buffer);
+   * file.close();
    * ```
    */
-  createSync(path: string): void {
-    __andromeda__.internal_create_file(path);
+  async open(path: string, options?: OpenOptions): Promise<FsFile> {
+    return new FsFile(kFile, Number(await fsOp("open", path, openOptionsJson(options))));
   },
 
   /**
-   * The create function asynchronously creates a new file in the file system.
+   * Creates (or truncates) a file and opens it for reading and writing.
+   */
+  createSync(path: string): FsFile {
+    return Andromeda.openSync(path, { read: true, write: true, create: true, truncate: true });
+  },
+
+  /**
+   * Creates (or truncates) a file and opens it for reading and writing.
    *
    * @example
    * ```ts
-   * await Andromeda.create("hello.txt");
+   * const file = await Andromeda.create("hello.txt");
+   * await file.write(new TextEncoder().encode("hi"));
+   * file.close();
    * ```
    */
-  async create(path: string): Promise<void> {
-    await __andromeda__.internal_create_file_async(path);
+  async create(path: string): Promise<FsFile> {
+    return await Andromeda.open(path, { read: true, write: true, create: true, truncate: true });
   },
 
   /**
@@ -560,6 +1197,10 @@ const Andromeda = {
    * ```
    */
   copyFileSync(source: string, destination: string): void {
+    if (typeof __andromeda__.fs_op_sync === "function") {
+      fsOpSync("copyFile", source, destination);
+      return;
+    }
     __andromeda__.internal_copy_file(source, destination);
   },
 
@@ -572,31 +1213,33 @@ const Andromeda = {
    * ```
    */
   async copyFile(source: string, destination: string): Promise<void> {
+    if (typeof __andromeda__.fs_op === "function") {
+      await fsOp("copyFile", source, destination);
+      return;
+    }
     await __andromeda__.internal_copy_file_async(source, destination);
   },
 
   /**
-   * The removeSync function removes a file from the file system.
-   *
-   * @example
-   * ```ts
-   * Andromeda.removeSync("hello.txt");
-   * ```
+   * Removes a file or directory. A non-empty
+   * directory needs `{ recursive: true }`.
    */
-  removeSync(path: string): void {
-    __andromeda__.internal_remove(path);
+  removeSync(path: string, options: { recursive?: boolean } = {}): void {
+    fsOpSync("remove", path, options.recursive === true);
   },
 
   /**
-   * The remove function asynchronously removes a file from the file system.
+   * Removes a file or directory. A non-empty directory
+   * needs `{ recursive: true }`.
    *
    * @example
    * ```ts
    * await Andromeda.remove("hello.txt");
+   * await Andromeda.remove("build", { recursive: true });
    * ```
    */
-  async remove(path: string): Promise<void> {
-    await __andromeda__.internal_remove_async(path);
+  async remove(path: string, options: { recursive?: boolean } = {}): Promise<void> {
+    await fsOp("remove", path, options.recursive === true);
   },
 
   /**
@@ -608,6 +1251,10 @@ const Andromeda = {
    * ```
    */
   removeAllSync(path: string): void {
+    if (typeof __andromeda__.fs_op_sync === "function") {
+      fsOpSync("remove", path, true);
+      return;
+    }
     __andromeda__.internal_remove_all(path);
   },
 
@@ -620,31 +1267,28 @@ const Andromeda = {
    * ```
    */
   async removeAll(path: string): Promise<void> {
+    if (typeof __andromeda__.fs_op === "function") {
+      await fsOp("remove", path, true);
+      return;
+    }
     await __andromeda__.internal_remove_all_async(path);
   },
 
-  /**
-   * The renameSync function renames/moves a file or directory in the file system.
-   *
-   * @example
-   * ```ts
-   * Andromeda.renameSync("old_name.txt", "new_name.txt");
-   * ```
-   */
+  /** Renames (moves) a file or directory. */
   renameSync(oldPath: string, newPath: string): void {
-    __andromeda__.internal_rename(oldPath, newPath);
+    fsOpSync("rename", oldPath, newPath);
   },
 
   /**
-   * The rename function asynchronously renames/moves a file or directory in the file system.
+   * Renames (moves) a file or directory.
    *
    * @example
    * ```ts
-   * await Andromeda.rename("old_name.txt", "new_name.txt");
+   * await Andromeda.rename("old.txt", "new.txt");
    * ```
    */
   async rename(oldPath: string, newPath: string): Promise<void> {
-    await __andromeda__.internal_rename_async(oldPath, newPath);
+    await fsOp("rename", oldPath, newPath);
   },
 
   /**
@@ -658,6 +1302,9 @@ const Andromeda = {
    * ```
    */
   existsSync(path: string): boolean {
+    if (typeof __andromeda__.fs_op_sync === "function") {
+      return fsOpSync("exists", path) === "true";
+    }
     const v = __andromeda__.internal_exists(path) as unknown;
     return v === true || v === "true";
   },
@@ -673,97 +1320,129 @@ const Andromeda = {
    * ```
    */
   async exists(path: string): Promise<boolean> {
+    if (typeof __andromeda__.fs_op === "function") {
+      return (await fsOp("exists", path)) === "true";
+    }
     const v = (await __andromeda__.internal_exists_async(path)) as unknown;
     return v === true || v === "true";
   },
 
-  /**
-   * The truncateSync function truncates a file to a specified length.
-   *
-   * @example
-   * ```ts
-   * Andromeda.truncateSync("hello.txt", 100);
-   * ```
-   */
-  truncateSync(path: string, length: number): void {
-    __andromeda__.internal_truncate(path, length);
+  /** Truncates (or extends) a file to `len` bytes. No `len` empties it. */
+  truncateSync(path: string, len = 0): void {
+    fsOpSync("truncate", path, len);
   },
 
-  /**
-   * The chmodSync function changes the permissions of a file or directory.
-   *
-   * @example
-   * ```ts
-   * Andromeda.chmodSync("hello.txt", 0o644);
-   * ```
-   */
+  /** Truncates (or extends) a file to `len` bytes. No `len` empties it. */
+  async truncate(path: string, len = 0): Promise<void> {
+    await fsOp("truncate", path, len);
+  },
+
+  /** Changes a file's permission bits (e.g. `0o644`). */
   chmodSync(path: string, mode: number): void {
-    __andromeda__.internal_chmod(path, mode);
+    fsOpSync("chmod", path, mode);
+  },
+
+  /** Changes a file's permission bits (e.g. `0o644`). */
+  async chmod(path: string, mode: number): Promise<void> {
+    await fsOp("chmod", path, mode);
+  },
+
+  /** Sets access and modification times (seconds since the epoch, or Dates). */
+  utimeSync(path: string, atime: number | Date, mtime: number | Date): void {
+    fsOpSync("utime", path, epochSeconds(atime), epochSeconds(mtime));
+  },
+
+  /** Sets access and modification times (seconds since the epoch, or Dates). */
+  async utime(path: string, atime: number | Date, mtime: number | Date): Promise<void> {
+    await fsOp("utime", path, epochSeconds(atime), epochSeconds(mtime));
+  },
+
+  /** Creates a symbolic link at `newpath` pointing to `oldpath`. */
+  symlinkSync(oldpath: string, newpath: string, options?: { type: "file" | "dir" }): void {
+    fsOpSync("symlink", oldpath, newpath, options?.type ?? "file");
+  },
+
+  /** Creates a symbolic link at `newpath` pointing to `oldpath`. */
+  async symlink(oldpath: string, newpath: string, options?: { type: "file" | "dir" }): Promise<void> {
+    await fsOp("symlink", oldpath, newpath, options?.type ?? "file");
+  },
+
+  /** Where a symbolic link points. */
+  readLinkSync(path: string): string {
+    return fsOpSync("readLink", path);
+  },
+
+  /** Where a symbolic link points. */
+  async readLink(path: string): Promise<string> {
+    return await fsOp("readLink", path);
+  },
+
+  /** The absolute path with symlinks resolved. */
+  realPathSync(path: string): string {
+    return fsOpSync("realPath", path);
+  },
+
+  /** The absolute path with symlinks resolved. */
+  async realPath(path: string): Promise<string> {
+    return await fsOp("realPath", path);
   },
 
   // Directory operations
   /**
-   * The mkdirSync function creates a directory in the file system.
-   *
-   * @example
-   * ```ts
-   * Andromeda.mkdirSync("hello");
-   * ```
+   * Creates a directory. `recursive` creates missing
+   * parents (and doesn't fail if it exists); `mode` sets permissions.
    */
-  mkdirSync(path: string): void {
-    __andromeda__.internal_mk_dir(path);
+  mkdirSync(path: string, options: { recursive?: boolean; mode?: number } = {}): void {
+    fsOpSync("mkdir", path, options.recursive === true, options.mode ?? "");
   },
 
   /**
-   * The mkdir function asynchronously creates a directory in the file system.
+   * Creates a directory. `recursive` creates missing
+   * parents (and doesn't fail if it exists); `mode` sets permissions.
    *
    * @example
    * ```ts
-   * await Andromeda.mkdir("hello");
+   * await Andromeda.mkdir("a/b/c", { recursive: true });
    * ```
    */
-  async mkdir(path: string): Promise<void> {
-    await __andromeda__.internal_mk_dir_async(path);
+  async mkdir(path: string, options: { recursive?: boolean; mode?: number } = {}): Promise<void> {
+    await fsOp("mkdir", path, options.recursive === true, options.mode ?? "");
+  },
+
+  /** A directory's entries. */
+  readDirSync(path: string): DirEntry[] {
+    return JSON.parse(fsOpSync("readDir", path));
   },
 
   /**
-   * The readDirSync function reads the contents of a directory.
+   * A directory's entries.
    *
    * @example
    * ```ts
-   * const entries = Andromeda.readDirSync(".");
-   * console.log(entries);
+   * for await (const entry of Andromeda.readDir(".")) console.log(entry.name);
    * ```
    */
-  readDirSync(path: string): Array<{
-    name: string;
-    isFile: boolean;
-    isDirectory: boolean;
-    isSymlink: boolean;
-  }> {
-    return __andromeda__.internal_read_dir(path);
+  async *readDir(path: string): AsyncGenerator<DirEntry> {
+    const entries: DirEntry[] = JSON.parse(await fsOp("readDir", path));
+    yield* entries;
+  },
+
+  /** Information about a file, following symlinks. */
+  statSync(path: string): FileInfo {
+    return fileInfo(fsOpSync("stat", path));
   },
 
   /**
-   * The statSync function gets information about a file or directory.
+   * Information about a file, following symlinks.
    *
    * @example
    * ```ts
-   * const stats = Andromeda.statSync("hello.txt");
-   * console.log(stats);
+   * const info = await Andromeda.stat("hello.txt");
+   * console.log(info.size, info.mtime);
    * ```
    */
-  statSync(path: string): {
-    isFile: boolean;
-    isDirectory: boolean;
-    isSymlink: boolean;
-    size: number;
-    modified: number;
-    accessed: number;
-    created: number;
-    mode: number;
-  } {
-    return __andromeda__.internal_stat(path);
+  async stat(path: string): Promise<FileInfo> {
+    return fileInfo(await fsOp("stat", path));
   },
 
   /**
@@ -775,6 +1454,10 @@ const Andromeda = {
    * ```
    */
   mkdirAllSync(path: string): void {
+    if (typeof __andromeda__.fs_op_sync === "function") {
+      fsOpSync("mkdir", path, true, "");
+      return;
+    }
     __andromeda__.internal_mk_dir_all(path);
   },
 
@@ -787,30 +1470,31 @@ const Andromeda = {
    * ```
    */
   async mkdirAll(path: string): Promise<void> {
+    if (typeof __andromeda__.fs_op === "function") {
+      await fsOp("mkdir", path, true, "");
+      return;
+    }
     await __andromeda__.internal_mk_dir_all_async(path);
   },
 
-  /**
-   * The lstatSync function gets information about a file or directory without following symbolic links.
-   *
-   * @example
-   * ```ts
-   * const stats = Andromeda.lstatSync("hello.txt");
-   * console.log(stats);
-   * ```
-   */
-  lstatSync(path: string): {
-    isFile: boolean;
-    isDirectory: boolean;
-    isSymlink: boolean;
-    size: number;
-    modified: number;
-    accessed: number;
-    created: number;
-    mode: number;
-  } {
-    return __andromeda__.internal_lstat(path);
+  /** Information about a file without following a symlink. */
+  lstatSync(path: string): FileInfo {
+    return fileInfo(fsOpSync("lstat", path));
   },
+
+  /** Information about a file without following a symlink. */
+  async lstat(path: string): Promise<FileInfo> {
+    return fileInfo(await fsOp("lstat", path));
+  },
+
+  /** Where `seek` counts from. */
+  SeekMode,
+
+  /** The open-file class `open` returns. */
+  FsFile,
+
+  /** Error classes thrown by filesystem and network APIs. */
+  errors,
   // System operations
   /**
    * The `exit` function exits the program with an optional exit code.
@@ -839,55 +1523,134 @@ const Andromeda = {
   },
 
   /**
-   * stdin namespace for reading from standard input.
+   * Standard input: line reads, raw byte reads, and raw
+   * mode for interactive programs.
+   *
+   * @example
+   * ```ts
+   * Andromeda.stdin.setRaw(true);
+   * const key = new Uint8Array(16);
+   * const n = await Andromeda.stdin.read(key); // one keypress (or paste)
+   * Andromeda.stdin.setRaw(false);
+   * ```
    */
   stdin: {
-    /**
-     * The `readLine` function reads a line from standard input.
-     *
-     * @example
-     * ```ts
-     * const name = Andromeda.stdin.readLine();
-     * console.log(`Hello, ${name}!`);
-     * ```
-     */
+    /** Reads one line (blocking), without the newline. */
     readLine(): string {
       return __andromeda__.internal_read_line();
     },
-  },
 
-  /**
-   * stdout namespace for writing to standard output.
-   */
-  stdout: {
     /**
-     * The `write` function writes a string to standard output.
-     *
-     * @example
-     * ```ts
-     * Andromeda.stdout.write("Hello, World!");
-     * ```
+     * Reads up to `p.length` bytes into `p`. Resolves with how many were
+     * read, or null at end of input. In raw mode each keypress arrives as
+     * soon as it's typed.
      */
-    write(message: string): void {
-      __andromeda__.internal_write(message);
+    async read(p: Uint8Array): Promise<number | null> {
+      if (p.length === 0) return 0;
+      let chunk: Uint8Array;
+      try {
+        chunk = await __andromeda__.tty_stdin_read(p.length);
+      } catch (error) {
+        throw ioError(error);
+      }
+      if (chunk.length === 0) return null;
+      p.set(chunk);
+      return chunk.length;
+    },
+
+    /** Standard input as a byte stream. */
+    get readable(): ReadableStream<Uint8Array> {
+      let cancelled = false;
+      return new ReadableStream<Uint8Array>({
+        pull: async (controller) => {
+          if (cancelled) return controller.close();
+          const buffer = new Uint8Array(4096);
+          const n = await Andromeda.stdin.read(buffer);
+          if (n === null || cancelled) controller.close();
+          else controller.enqueue(buffer.slice(0, n));
+        },
+        // Abandon the pending read so the program can exit without a keypress.
+        // The flag stops another read from starting.
+        cancel: () => {
+          cancelled = true;
+          __andromeda__.tty_stdin_cancel();
+        },
+      });
     },
 
     /**
-     * The `writeLine` function writes a string followed by a newline to standard output.
-     *
-     * @example
-     * ```ts
-     * Andromeda.stdout.writeLine("Hello, World!");
-     * ```
+     * Turns raw mode on or off: keys arrive one at a time, unechoed and
+     * unprocessed. With `cbreak`, Ctrl+C still raises SIGINT. The terminal
+     * is restored automatically when the process exits.
      */
+    setRaw(mode: boolean, options: { cbreak?: boolean } = {}): void {
+      try {
+        __andromeda__.tty_set_raw(mode, options.cbreak === true);
+      } catch (error) {
+        throw ioError(error);
+      }
+    },
+
+    /** Whether stdin is a terminal. */
+    isTerminal(): boolean {
+      return __andromeda__.tty_is_terminal(0);
+    },
+  },
+
+  /** Standard output (plus the text helpers it always had). */
+  stdout: {
+    /** Writes text, or bytes (flushed immediately). */
+    write(message: string | Uint8Array): void {
+      if (message instanceof Uint8Array) {
+        __andromeda__.tty_write_bytes(1, exactBytes(message));
+      } else {
+        __andromeda__.internal_write(message);
+      }
+    },
+
     writeLine(message: string): void {
       __andromeda__.internal_write_line(message + "\n");
     },
+
+    /** Writes bytes and flushes; returns how many were written. */
+    writeSync(p: Uint8Array): number {
+      return __andromeda__.tty_write_bytes(1, exactBytes(p));
+    },
+
+    /** Whether stdout is a terminal. */
+    isTerminal(): boolean {
+      return __andromeda__.tty_is_terminal(1);
+    },
+  },
+
+  /** Standard error. */
+  stderr: {
+    /** Writes bytes and flushes; returns how many were written. */
+    writeSync(p: Uint8Array): number {
+      return __andromeda__.tty_write_bytes(2, exactBytes(p));
+    },
+
+    /** Whether stderr is a terminal. */
+    isTerminal(): boolean {
+      return __andromeda__.tty_is_terminal(2);
+    },
   },
 
   /**
-   * env namespace for environment variables.
+   * The terminal's size. Throws if no standard
+   * stream is a terminal. Listen for "SIGWINCH" to hear about resizes.
    */
+  consoleSize(): { columns: number; rows: number } {
+    let size: string;
+    try {
+      size = __andromeda__.tty_console_size();
+    } catch (error) {
+      throw ioError(error);
+    }
+    const [columns, rows] = size.split(",").map(Number);
+    return { columns, rows };
+  },
+
   env: {
     /**
      * The `get` function gets the environment variable.
@@ -1073,6 +1836,125 @@ const Andromeda = {
   Command: Command,
 
   /**
+   * Opens a TCP or Unix-domain connection.
+   *
+   * @example
+   * ```ts
+   * const conn = await Andromeda.connect({ hostname: "example.com", port: 80 });
+   * const unix = await Andromeda.connect({ transport: "unix", path: "/tmp/app.sock" });
+   * ```
+   */
+  async connect(
+    options:
+      | { hostname?: string; port: number; transport?: "tcp" }
+      | { transport: "unix"; path: string },
+  ): Promise<Conn> {
+    if (options.transport === "unix") {
+      const { path } = options as { path: string };
+      const info: SocketJson = JSON.parse(
+        await socketOp("socket_connect", JSON.stringify({ transport: "unix", path })),
+      );
+      return new Conn(kConn, info, "unix", false, path);
+    }
+    if (options.transport !== undefined && options.transport !== "tcp") {
+      throw new TypeError(`Unsupported transport: ${options.transport}`);
+    }
+    const { hostname = "127.0.0.1", port } = options as { hostname?: string; port: number };
+    const info: SocketJson = JSON.parse(
+      await socketOp("socket_connect", JSON.stringify({ transport: "tcp", hostname, port: checkPort(port) })),
+    );
+    return new Conn(kConn, info, "tcp", false);
+  },
+
+  /**
+   * Opens a TLS connection. The certificate is checked
+   * against the bundled Mozilla roots plus any `caCerts`.
+   *
+   * @example
+   * ```ts
+   * const conn = await Andromeda.connectTls({ hostname: "example.com", port: 443 });
+   * ```
+   */
+  async connectTls(
+    options: { hostname?: string; port: number } & TlsSettings,
+  ): Promise<Conn> {
+    const { hostname = "127.0.0.1", port } = options;
+    const info: SocketJson = JSON.parse(
+      await socketOp(
+        "socket_connect",
+        JSON.stringify({
+          transport: "tcp",
+          hostname,
+          port: checkPort(port),
+          tls: true,
+          ...JSON.parse(tlsJson(options)),
+        }),
+      ),
+    );
+    return new Conn(kConn, info, "tcp", true);
+  },
+
+  /**
+   * Upgrades an open TCP connection to TLS (STARTTLS).
+   * The original connection object stops working; use the one returned.
+   *
+   * @example
+   * ```ts
+   * const plain = await Andromeda.connect({ hostname: "mail.example.com", port: 587 });
+   * // ... EHLO / STARTTLS ...
+   * const tls = await Andromeda.startTls(plain, { hostname: "mail.example.com" });
+   * ```
+   */
+  async startTls(conn: Conn, options: { hostname?: string } & TlsSettings = {}): Promise<Conn> {
+    const rid = conn[kRid];
+    conn[kDetach]();
+    const info: SocketJson = JSON.parse(
+      await socketOp("socket_start_tls", rid, options.hostname ?? "127.0.0.1", tlsJson(options)),
+    );
+    return new Conn(kConn, info, "tcp", true);
+  },
+
+  /**
+   * Listens for TCP or Unix-domain connections. Port 0
+   * picks a free port (see `addr`).
+   *
+   * @example
+   * ```ts
+   * const listener = Andromeda.listen({ port: 8080 });
+   * for await (const conn of listener) {
+   *   conn.readable.pipeTo(conn.writable); // echo
+   * }
+   * ```
+   */
+  listen(
+    options:
+      | { hostname?: string; port: number; transport?: "tcp"; reusePort?: boolean }
+      | { transport: "unix"; path: string },
+  ): Listener {
+    let request: Record<string, unknown>;
+    let transport: "tcp" | "unix";
+    if (options.transport === "unix") {
+      transport = "unix";
+      request = { transport, path: (options as { path: string }).path };
+    } else {
+      if (options.transport !== undefined && options.transport !== "tcp") {
+        throw new TypeError(`Unsupported transport: ${options.transport}`);
+      }
+      const tcp = options as { hostname?: string; port: number; reusePort?: boolean };
+      transport = "tcp";
+      request = {
+        transport,
+        hostname: tcp.hostname ?? "0.0.0.0",
+        port: checkPort(tcp.port),
+        reusePort: tcp.reusePort === true,
+      };
+    }
+    const result = JSON.parse(__andromeda__.socket_listen(JSON.stringify(request)));
+    if (result.error) throw ioError(result.error);
+    return new Listener(kConn, result.rid, result.addr, transport);
+  },
+
+  /**
    * Creates an HTTP server that listens for requests.
    *
    * @example
@@ -1103,6 +1985,21 @@ const Andromeda = {
       );
     }
     return httpServe;
+  },
+
+  /**
+   * Upgrades an incoming HTTP Request to a WebSocket connection, matching
+   * Deno.upgradeWebSocket. Returns `{ socket, response }` synchronously.
+   */
+  get upgradeWebSocket() {
+    // @ts-ignore internal use
+    const upgrade = globalThis.__andromeda_upgrade_websocket;
+    if (typeof upgrade !== "function") {
+      throw new Error(
+        "WebSocket upgrade is not available. Make sure the 'serve' feature is enabled.",
+      );
+    }
+    return upgrade;
   },
 
   /**

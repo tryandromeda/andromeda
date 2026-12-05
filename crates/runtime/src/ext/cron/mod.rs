@@ -63,12 +63,20 @@ impl CronId {
         host_data: &HostData<RuntimeMacroTask>,
         realm_root: &nova_vm::ecmascript::RealmRoot,
     ) {
-        let storage = host_data.storage.borrow();
-        if let Some(crons_storage) = storage.get::<CronsStorage>()
-            && let Some(cron_job) = crons_storage.get_cron(self)
-        {
-            cron_job.run(agent, host_data, realm_root);
-        }
+        agent.run_in_realm(realm_root, |agent, gc| {
+            // Release the storage borrow before calling into JS, which may need it
+            let callback = {
+                let storage = host_data.storage.borrow();
+                let Some(cron_job) = storage
+                    .get::<CronsStorage>()
+                    .and_then(|crons_storage| crons_storage.get_cron(self))
+                else {
+                    return;
+                };
+                cron_job.callback.get(agent, gc.nogc()).unbind()
+            };
+            crate::ext::time::call_timer_callback(agent, callback, gc);
+        });
     }
 
     pub fn clear_and_abort(&self, host_data: &HostData<RuntimeMacroTask>) {
@@ -89,22 +97,6 @@ pub struct CronJob {
 }
 
 impl CronJob {
-    pub fn run(
-        &self,
-        agent: &mut nova_vm::ecmascript::GcAgent,
-        _host_data: &HostData<RuntimeMacroTask>,
-        realm_root: &nova_vm::ecmascript::RealmRoot,
-    ) {
-        let global_callback = &self.callback;
-        agent.run_in_realm(realm_root, |agent, mut gc| {
-            let callback = global_callback.get(agent, gc.nogc());
-            let callback_function: nova_vm::ecmascript::Function = callback.try_into().unwrap();
-            callback_function
-                .call(agent, Value::Undefined, &mut [], gc.reborrow())
-                .unwrap();
-        });
-    }
-
     pub fn clear_and_abort(&self, host_data: &HostData<RuntimeMacroTask>) {
         let mut storage = host_data.storage.borrow_mut();
         let crons_storage: &mut CronsStorage = storage.get_mut().unwrap();

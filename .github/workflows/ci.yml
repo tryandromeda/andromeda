@@ -151,22 +151,6 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: ${{ runner.os == 'macOS' && '14.0' || '' }}
           RUSTFLAGS: ${{ runner.os == 'macOS' && '-C link-arg=-mmacosx-version-min=14.0' || '' }}
 
-      - name: Build satellites
-        id: build-satellites
-        continue-on-error: true
-        run: |
-          cargo build --bin andromeda-run --release --target ${{ matrix.rust-target }} --manifest-path ./crates/cli/Cargo.toml
-          cargo build --bin andromeda-compile --release --target ${{ matrix.rust-target }} --manifest-path ./crates/cli/Cargo.toml
-          cargo build --bin andromeda-fmt --release --target ${{ matrix.rust-target }} --manifest-path ./crates/cli/Cargo.toml
-          cargo build --bin andromeda-lint --release --target ${{ matrix.rust-target }} --manifest-path ./crates/cli/Cargo.toml
-          cargo build --bin andromeda-bundle --release --target ${{ matrix.rust-target }} --manifest-path ./crates/cli/Cargo.toml
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-          PKG_CONFIG_ALLOW_CROSS: 1
-          MACOSX_DEPLOYMENT_TARGET: ${{ runner.os == 'macOS' && '14.0' || '' }}
-          RUSTFLAGS: ${{ runner.os == 'macOS' && '-C link-arg=-mmacosx-version-min=14.0' || '' }}
-
       - name: Prepare binary
         if: steps.build-main.outcome == 'success'
         shell: bash
@@ -186,17 +170,6 @@ jobs:
             mv andromeda-installer ${{ matrix.installer-name }}
           fi
 
-          # Prepare satellite binaries (only if they exist)
-          for satellite in run compile fmt lint bundle; do
-            if [ -f "andromeda-${satellite}.exe" ]; then
-              # Windows binaries
-              cp "andromeda-${satellite}.exe" "andromeda-${satellite}-${{ matrix.rust-target }}.exe"
-            elif [ -f "andromeda-${satellite}" ]; then
-              # Unix binaries
-              cp "andromeda-${satellite}" "andromeda-${satellite}-${{ matrix.rust-target }}"
-            fi
-          done
-
       - name: Upload Binary as Artifact
         uses: actions/upload-artifact@v4
         if: steps.build-main.outcome == 'success'
@@ -210,18 +183,6 @@ jobs:
         with:
           name: ${{ matrix.installer-name }}
           path: target/${{ matrix.rust-target }}/release/${{ matrix.installer-name }}
-
-      - name: Upload Satellite Binaries as Artifacts
-        uses: actions/upload-artifact@v4
-        if: steps.build-satellites.outcome == 'success'
-        with:
-          name: satellites-${{ matrix.rust-target }}
-          path: |
-            target/${{ matrix.rust-target }}/release/andromeda-run-${{ matrix.rust-target }}*
-            target/${{ matrix.rust-target }}/release/andromeda-compile-${{ matrix.rust-target }}*
-            target/${{ matrix.rust-target }}/release/andromeda-fmt-${{ matrix.rust-target }}*
-            target/${{ matrix.rust-target }}/release/andromeda-lint-${{ matrix.rust-target }}*
-            target/${{ matrix.rust-target }}/release/andromeda-bundle-${{ matrix.rust-target }}*
 
   release:
     name: Create Release

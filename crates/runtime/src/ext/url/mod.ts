@@ -117,14 +117,15 @@ class URLSearchParams {
     this[_list] = [];
     if (!input) return;
 
+    // urlencoded "+" means a space, so replace it before percent-decoding
     for (const part of input.split("&")) {
       if (part === "") continue;
       const idx = part.indexOf("=");
       if (idx === -1) {
-        this[_list].push([decodeURIComponent(part), ""]);
+        this[_list].push([decodeURIComponent(part.replace(/\+/g, " ")), ""]);
       } else {
-        const k = decodeURIComponent(part.slice(0, idx));
-        const v = decodeURIComponent(part.slice(idx + 1));
+        const k = decodeURIComponent(part.slice(0, idx).replace(/\+/g, " "));
+        const v = decodeURIComponent(part.slice(idx + 1).replace(/\+/g, " "));
         this[_list].push([k, v]);
       }
     }
@@ -615,6 +616,26 @@ class URL {
     return this.#serialized;
   }
 }
+
+// Object URL registry shared with fetch for blob URL resolution.
+const blobObjectStore: Map<string, Blob> = new Map();
+(globalThis as any).__andromeda_blob_store = blobObjectStore;
+
+(URL as any).createObjectURL = function createObjectURL(obj: Blob): string {
+  if (!(obj instanceof Blob)) {
+    throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
+  }
+  const id = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ?
+    crypto.randomUUID() :
+    `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
+  const url = `blob:null/${id}`;
+  blobObjectStore.set(url, obj);
+  return url;
+};
+
+(URL as any).revokeObjectURL = function revokeObjectURL(url: string): void {
+  blobObjectStore.delete(String(url));
+};
 
 // Configure URL interface with WebIDL
 webidl.configureInterface(URL);

@@ -103,6 +103,11 @@ class File {
   get [Symbol.toStringTag]() {
     return "File";
   }
+
+  // Mirrors Blob._blobId so raw-byte readers can treat File and Blob the same
+  get _blobId(): string {
+    return (this.#blob as any)._blobId;
+  }
 }
 
 // @ts-ignore globalThis is not readonly

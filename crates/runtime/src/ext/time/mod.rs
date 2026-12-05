@@ -8,10 +8,10 @@ pub mod timeout;
 use std::time::Duration;
 
 use nova_vm::{
-    ecmascript::{Agent, ArgumentsList, JsResult, PromiseCapability, Value},
+    ecmascript::{Agent, ArgumentsList, Function, JsResult, PromiseCapability, Value},
     engine::{Bindable, GcScope, Global},
 };
-use tokio::time::interval;
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use andromeda_core::{Extension, ExtensionOp, HostData, MacroTask, OpsStorage};
 
@@ -21,6 +21,25 @@ use timeout::{Timeout, TimeoutId, TimeoutsStorage};
 
 #[derive(Default)]
 pub struct TimeExt;
+
+/// Call a timer callback per the HTML timer steps: ignore non-callables and report exceptions instead of panicking.
+pub(crate) fn call_timer_callback(agent: &mut Agent, callback: Value, mut gc: GcScope) {
+    let Ok(function) = Function::try_from(callback) else {
+        return;
+    };
+    if let Err(error) = function
+        .call(agent, Value::Undefined, &mut [], gc.reborrow())
+        .unbind()
+    {
+        let message = error
+            .value()
+            .string_repr(agent, gc.reborrow())
+            .as_str(agent)
+            .unwrap_or("<non-string error>")
+            .to_string();
+        eprintln!("Uncaught {message}");
+    }
+}
 
 impl TimeExt {
     #[hotpath::measure]
@@ -73,7 +92,8 @@ impl TimeExt {
     ) -> JsResult<'gc, Value<'gc>> {
         let callback = args[0];
         let time_ms = args[1].to_uint32(agent, gc.reborrow()).unwrap();
-        let period = Duration::from_millis(time_ms as u64);
+        // Tokio panics on a zero period, and browsers clamp short intervals anyway
+        let period = Duration::from_millis((time_ms as u64).max(1));
 
         let root_callback = Global::new(agent, callback.unbind());
         let host_data = agent.get_host_data();
@@ -82,7 +102,10 @@ impl TimeExt {
 
         let interval_id = Interval::create(host_data, period, root_callback, |interval_id| {
             host_data.spawn_macro_task(async move {
-                let mut interval = interval(period);
+                // `interval(period)` ticks immediately, so start one period from now
+                let mut interval = interval_at(Instant::now() + period, period);
+                // After a stall, carry on at the normal pace instead of bursting catch-up ticks
+                interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
                 loop {
                     interval.tick().await;
                     // Stop firing if the receiver is gone. Treat send failure as an implicit `clearInterval`.
@@ -115,12 +138,8 @@ impl TimeExt {
         let host_data = agent.get_host_data();
         let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
 
-        // The worker runtime may already be gone when this best-effort notification is sent.
-        let _ = host_data
-            .macro_task_tx
-            .send(MacroTask::User(RuntimeMacroTask::ClearInterval(
-                interval_id,
-            )));
+        // Clear synchronously so an already-queued tick can't run after `clearInterval` returns
+        interval_id.clear_and_abort(host_data);
 
         Ok(Value::Undefined)
     }
@@ -169,9 +188,8 @@ impl TimeExt {
         let host_data = agent.get_host_data();
         let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
 
-        let _ = host_data
-            .macro_task_tx
-            .send(MacroTask::User(RuntimeMacroTask::ClearTimeout(timeout_id)));
+        // Clear synchronously, like `clearInterval`
+        timeout_id.clear_and_abort(host_data);
 
         Ok(Value::Undefined)
     }

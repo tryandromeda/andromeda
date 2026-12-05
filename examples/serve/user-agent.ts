@@ -1,7 +1,7 @@
 // User-Agent header example
 // Similar to Deno's @std/http/user-agent example
 
-console.log("🚀 Starting User-Agent server...\n");
+console.log("Starting User-Agent server...\n");
 
 Andromeda.serve((req) => {
   const userAgent = req.headers.get("user-agent") ?? "Unknown";
@@ -18,5 +18,5 @@ Andromeda.serve((req) => {
   });
 });
 
-console.log("✅ Server running on http://127.0.0.1:8080/");
+console.log("Server running on http://127.0.0.1:8080/");
 console.log("  Try: curl http://127.0.0.1:8080/");
