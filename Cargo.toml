@@ -31,7 +31,7 @@ flate2 = "1.0"
 brotli = "7.0"
 zstd = "0.13"
 futures = "0.3.32"
-hotpath = { version = "0.16" }
+hotpath = { version = "0.29" }
 image = "0.25.10"
 libloading = "0.9.0"
 libffi = "5.1.0"
