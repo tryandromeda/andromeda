@@ -65,7 +65,7 @@ impl IntervalId {
             let callback = {
                 let host_data_storage = host_data.storage.borrow();
                 let intervals_storage: &IntervalsStorage = host_data_storage.get().unwrap();
-            // A tick that was already queued when the interval was cleared
+                // A tick that was already queued when the interval was cleared
                 let Some(interval) = intervals_storage.intervals.get(&self) else {
                     return;
                 };

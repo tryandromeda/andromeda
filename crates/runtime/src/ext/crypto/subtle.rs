@@ -174,11 +174,9 @@ impl SubtleCrypto {
         match value {
             Value::Uint8Array(ta) => Ok(uint8_array_copy_to_vec(agent, ta)),
             Value::ArrayBuffer(ab) => Ok(ab.as_slice(agent).to_vec()),
-            _ => Err(
-                "Expected a Uint8Array or ArrayBuffer; other views must be \
+            _ => Err("Expected a Uint8Array or ArrayBuffer; other views must be \
                  converted to a Uint8Array first"
-                    .to_string(),
-            ),
+                .to_string()),
         }
     }
 
@@ -1376,9 +1374,11 @@ impl SubtleCrypto {
         let text_args = Self::raw_op_args(agent, &args, gc.reborrow());
         let result = Self::run_raw_op(&text_args);
         match result {
-            Ok(text) => Ok(nova_vm::ecmascript::String::from_string(agent, text, gc.nogc())
-                .unbind()
-                .into()),
+            Ok(text) => Ok(
+                nova_vm::ecmascript::String::from_string(agent, text, gc.nogc())
+                    .unbind()
+                    .into(),
+            ),
             Err(message) => {
                 let gc = gc.into_nogc();
                 Err(agent
@@ -1389,14 +1389,19 @@ impl SubtleCrypto {
     }
 
     /// The op's arguments as strings. Byte arguments are base64-encoded natively since JS is too slow.
-    fn raw_op_args(agent: &mut Agent, args: &ArgumentsList, mut gc: GcScope<'_, '_>) -> Vec<String> {
+    fn raw_op_args(
+        agent: &mut Agent,
+        args: &ArgumentsList,
+        mut gc: GcScope<'_, '_>,
+    ) -> Vec<String> {
         let mut text_args = Vec::with_capacity(5);
         for index in 0..5 {
             let value = args.get(index);
             let text = if value.is_undefined() {
                 String::new()
             } else if let Value::Uint8Array(array) = value {
-                base64_simd::STANDARD.encode_to_string(nova_vm::ecmascript::uint8_array_copy_to_vec(agent, array))
+                base64_simd::STANDARD
+                    .encode_to_string(nova_vm::ecmascript::uint8_array_copy_to_vec(agent, array))
             } else {
                 match value.to_string(agent, gc.reborrow()) {
                     Ok(s) => s.as_str(agent).unwrap_or("").to_string(),
@@ -1497,7 +1502,8 @@ impl SubtleCrypto {
             }
             "ed25519-verify" => {
                 let public = bytes(&args[1], "public key")?;
-                let key = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public);
+                let key =
+                    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public);
                 Ok(flag(
                     key.verify(&bytes(&args[2], "data")?, &bytes(&args[3], "signature")?)
                         .is_ok(),
@@ -1712,7 +1718,11 @@ fn aes_ctr(key: &[u8], counter: [u8; 16], length: u32, data: &[u8]) -> Result<Ve
         _ => return Err("AES keys must be 16, 24 or 32 bytes".to_string()),
     };
 
-    let mask: u128 = if length == 128 { u128::MAX } else { (1u128 << length) - 1 };
+    let mask: u128 = if length == 128 {
+        u128::MAX
+    } else {
+        (1u128 << length) - 1
+    };
     let start = u128::from_be_bytes(counter);
     let nonce = start & !mask;
     let mut count = start & mask;

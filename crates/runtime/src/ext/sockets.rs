@@ -14,20 +14,25 @@ use std::{
     sync::Arc,
 };
 
-use andromeda_core::{Extension, ExtensionOp, HostData, MacroTask, OpsStorage, Rid, SyncResourceTable};
+use andromeda_core::{
+    Extension, ExtensionOp, HostData, MacroTask, OpsStorage, Rid, SyncResourceTable,
+};
 use nova_vm::{
-    ecmascript::{Agent, ArgumentsList, ExceptionType, JsResult, PromiseCapability, Value, uint8_array_copy_to_vec},
+    ecmascript::{
+        Agent, ArgumentsList, ExceptionType, JsResult, PromiseCapability, Value,
+        uint8_array_copy_to_vec,
+    },
     engine::{Bindable, GcScope, Global, NoGcScope},
 };
 use rustls_pki_types::ServerName;
 use serde::Deserialize;
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream, unix};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf},
     net::{TcpListener, TcpStream, tcp},
     sync::{Mutex, watch},
 };
-#[cfg(unix)]
-use tokio::net::{UnixListener, UnixStream, unix};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use super::io_error::{error_kind_name, io_error_message};
@@ -189,7 +194,8 @@ fn unix_addr_string(addr: io::Result<tokio::net::unix::SocketAddr>) -> String {
 }
 
 fn tls_connector(options: &TlsOptions) -> Result<TlsConnector, String> {
-    let mut roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut roots =
+        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     for pem in &options.ca_certs {
         for cert in rustls_pemfile::certs(&mut BufReader::new(pem.as_bytes())) {
             let cert = cert.map_err(|e| format!("InvalidData: invalid CA certificate: {e}"))?;
@@ -212,7 +218,11 @@ async fn tls_handshake(
     hostname: &str,
     options: &TlsOptions,
 ) -> Result<String, String> {
-    let name = options.server_name.as_deref().unwrap_or(hostname).to_string();
+    let name = options
+        .server_name
+        .as_deref()
+        .unwrap_or(hostname)
+        .to_string();
     let server_name = ServerName::try_from(name.clone())
         .map_err(|_| format!("TypeError: invalid TLS server name '{name}'"))?;
     let local = addr_string(tcp.local_addr());
@@ -227,7 +237,10 @@ async fn tls_handshake(
         .alpn_protocol()
         .map(|p| String::from_utf8_lossy(p).to_string());
     let (reader, writer) = tokio::io::split(stream);
-    let rid = sockets.push(SocketResource::new(Reader::Tls(reader), Writer::Tls(writer)));
+    let rid = sockets.push(SocketResource::new(
+        Reader::Tls(reader),
+        Writer::Tls(writer),
+    ));
     Ok(socket_json(rid, &local, &remote, alpn.as_deref()))
 }
 
@@ -267,18 +280,32 @@ impl SocketsExt {
             .clone()
     }
 
-    fn string_arg(agent: &mut Agent, args: &ArgumentsList, index: usize, gc: GcScope) -> JsResult<'static, String> {
+    fn string_arg(
+        agent: &mut Agent,
+        args: &ArgumentsList,
+        index: usize,
+        gc: GcScope,
+    ) -> JsResult<'static, String> {
         let value = args.get(index);
         let text = value.to_string(agent, gc).unbind()?;
         Ok(text.as_str(agent).unwrap_or("").to_string())
     }
 
-    fn rid_arg(agent: &mut Agent, args: &ArgumentsList, index: usize, gc: GcScope) -> JsResult<'static, Rid> {
+    fn rid_arg(
+        agent: &mut Agent,
+        args: &ArgumentsList,
+        index: usize,
+        gc: GcScope,
+    ) -> JsResult<'static, Rid> {
         let text = Self::string_arg(agent, args, index, gc)?;
         Ok(Rid::from_index(text.parse::<u32>().unwrap_or(u32::MAX)))
     }
 
-    fn type_error<'gc>(agent: &mut Agent, message: String, gc: NoGcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn type_error<'gc>(
+        agent: &mut Agent,
+        message: String,
+        gc: NoGcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         Err(agent.throw_exception(ExceptionType::TypeError, message, gc))
     }
 
@@ -295,7 +322,9 @@ impl SocketsExt {
         host_data.spawn_macro_task(async move {
             let task = match future.await {
                 Ok(Outcome::Text(text)) => RuntimeMacroTask::ResolvePromiseWithString(root, text),
-                Ok(Outcome::Bytes(bytes)) => RuntimeMacroTask::ResolvePromiseWithUint8Array(root, bytes),
+                Ok(Outcome::Bytes(bytes)) => {
+                    RuntimeMacroTask::ResolvePromiseWithUint8Array(root, bytes)
+                }
                 Err(message) => RuntimeMacroTask::RejectPromise(root, message),
             };
             let _ = tx.send(MacroTask::User(task));
@@ -303,11 +332,22 @@ impl SocketsExt {
         Value::Promise(capability.promise()).unbind()
     }
 
-    fn connect<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn connect<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let json = Self::string_arg(agent, &args, 0, gc.reborrow())?;
         let options: ConnectOptions = match serde_json::from_str(&json) {
             Ok(options) => options,
-            Err(e) => return Self::type_error(agent, format!("Invalid connect options: {e}"), gc.into_nogc()),
+            Err(e) => {
+                return Self::type_error(
+                    agent,
+                    format!("Invalid connect options: {e}"),
+                    gc.into_nogc(),
+                );
+            }
         };
         let sockets = Self::resources(agent).sockets;
         let future = async move {
@@ -317,7 +357,9 @@ impl SocketsExt {
                     let port = options.port.ok_or("TypeError: port is required")?;
                     let tcp = TcpStream::connect((hostname.as_str(), port))
                         .await
-                        .map_err(|e| io_error_message(&e, &format!("connect '{hostname}:{port}'")))?;
+                        .map_err(|e| {
+                            io_error_message(&e, &format!("connect '{hostname}:{port}'"))
+                        })?;
                     if options.tls {
                         return tls_handshake(&sockets, tcp, &hostname, &options.tls_options)
                             .await
@@ -326,7 +368,10 @@ impl SocketsExt {
                     let local = addr_string(tcp.local_addr());
                     let remote = addr_string(tcp.peer_addr());
                     let (reader, writer) = tcp.into_split();
-                    let rid = sockets.push(SocketResource::new(Reader::Tcp(reader), Writer::Tcp(writer)));
+                    let rid = sockets.push(SocketResource::new(
+                        Reader::Tcp(reader),
+                        Writer::Tcp(writer),
+                    ));
                     Ok(Outcome::Text(socket_json(rid, &local, &remote, None)))
                 }
                 #[cfg(unix)]
@@ -337,7 +382,10 @@ impl SocketsExt {
                         .map_err(|e| io_error_message(&e, &format!("connect '{path}'")))?;
                     let local = unix_addr_string(stream.local_addr());
                     let (reader, writer) = stream.into_split();
-                    let rid = sockets.push(SocketResource::new(Reader::Unix(reader), Writer::Unix(writer)));
+                    let rid = sockets.push(SocketResource::new(
+                        Reader::Unix(reader),
+                        Writer::Unix(writer),
+                    ));
                     Ok(Outcome::Text(socket_json(rid, &local, &path, None)))
                 }
                 other => Err(format!("NotSupported: transport '{other}' isn't supported")),
@@ -346,11 +394,22 @@ impl SocketsExt {
         Ok(Self::spawn_promise(agent, gc.nogc(), future))
     }
 
-    fn listen<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn listen<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let json = Self::string_arg(agent, &args, 0, gc.reborrow())?;
         let options: ListenOptions = match serde_json::from_str(&json) {
             Ok(options) => options,
-            Err(e) => return Self::type_error(agent, format!("Invalid listen options: {e}"), gc.into_nogc()),
+            Err(e) => {
+                return Self::type_error(
+                    agent,
+                    format!("Invalid listen options: {e}"),
+                    gc.into_nogc(),
+                );
+            }
         };
         // Returned as a string either way, the JS side throws the error kind
         let result: Result<(ListenerKind, String), String> = match options.transport.as_str() {
@@ -384,14 +443,23 @@ impl SocketsExt {
                     closed: Arc::new(watch::channel(false).0),
                     path,
                 });
-                format!("{{\"rid\":{},\"addr\":{}}}", rid.index(), json_string(&addr))
+                format!(
+                    "{{\"rid\":{},\"addr\":{}}}",
+                    rid.index(),
+                    json_string(&addr)
+                )
             }
             Err(message) => format!("{{\"error\":{}}}", json_string(&message)),
         };
         Ok(Value::from_string(agent, text, gc.nogc()).unbind())
     }
 
-    fn accept<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn accept<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let rid = Self::rid_arg(agent, &args, 0, gc.reborrow())?;
         let resources = Self::resources(agent);
         let listener = resources.listeners.get(rid);
@@ -409,7 +477,10 @@ impl SocketsExt {
                         let (stream, remote) = l.accept().await?;
                         let local = addr_string(stream.local_addr());
                         let (reader, writer) = stream.into_split();
-                        let rid = sockets.push(SocketResource::new(Reader::Tcp(reader), Writer::Tcp(writer)));
+                        let rid = sockets.push(SocketResource::new(
+                            Reader::Tcp(reader),
+                            Writer::Tcp(writer),
+                        ));
                         Ok::<_, io::Error>(socket_json(rid, &local, &remote.to_string(), None))
                     }
                     #[cfg(unix)]
@@ -417,7 +488,10 @@ impl SocketsExt {
                         let (stream, _) = l.accept().await?;
                         let local = unix_addr_string(stream.local_addr());
                         let (reader, writer) = stream.into_split();
-                        let rid = sockets.push(SocketResource::new(Reader::Unix(reader), Writer::Unix(writer)));
+                        let rid = sockets.push(SocketResource::new(
+                            Reader::Unix(reader),
+                            Writer::Unix(writer),
+                        ));
                         Ok(socket_json(rid, &local, "", None))
                     }
                 }
@@ -425,16 +499,23 @@ impl SocketsExt {
             let accept = std::pin::pin!(accept);
             let close = std::pin::pin!(closed.wait_for(|closed| *closed));
             match futures::future::select(accept, close).await {
-                futures::future::Either::Left((result, _)) => {
-                    result.map(Outcome::Text).map_err(|e| io_error_message(&e, "accept"))
+                futures::future::Either::Left((result, _)) => result
+                    .map(Outcome::Text)
+                    .map_err(|e| io_error_message(&e, "accept")),
+                futures::future::Either::Right(_) => {
+                    Err("BadResource: listener is closed".to_string())
                 }
-                futures::future::Either::Right(_) => Err("BadResource: listener is closed".to_string()),
             }
         };
         Ok(Self::spawn_promise(agent, gc.nogc(), future))
     }
 
-    fn read<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn read<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let rid = Self::rid_arg(agent, &args, 0, gc.reborrow())?;
         let size = Self::string_arg(agent, &args, 1, gc.reborrow())?
             .parse::<usize>()
@@ -473,37 +554,64 @@ impl SocketsExt {
         Ok(Self::spawn_promise(agent, gc.nogc(), future))
     }
 
-    fn write<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn write<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let rid = Self::rid_arg(agent, &args, 0, gc.reborrow())?;
         let data = match args.get(1) {
             Value::Uint8Array(array) => uint8_array_copy_to_vec(agent, array),
-            _ => return Self::type_error(agent, "socket_write expects a Uint8Array".to_string(), gc.into_nogc()),
+            _ => {
+                return Self::type_error(
+                    agent,
+                    "socket_write expects a Uint8Array".to_string(),
+                    gc.into_nogc(),
+                );
+            }
         };
         let socket = Self::resources(agent).sockets.get(rid);
         let future = async move {
             let socket = socket.ok_or("BadResource: socket is closed")?;
             let mut guard = socket.writer.lock().await;
             let writer = guard.as_mut().ok_or("BadResource: socket is closed")?;
-            writer.write_all(&data).await.map_err(|e| io_error_message(&e, "write"))?;
+            writer
+                .write_all(&data)
+                .await
+                .map_err(|e| io_error_message(&e, "write"))?;
             Ok(Outcome::Text(data.len().to_string()))
         };
         Ok(Self::spawn_promise(agent, gc.nogc(), future))
     }
 
-    fn close_write<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn close_write<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let rid = Self::rid_arg(agent, &args, 0, gc.reborrow())?;
         let socket = Self::resources(agent).sockets.get(rid);
         let future = async move {
             let socket = socket.ok_or("BadResource: socket is closed")?;
             let mut guard = socket.writer.lock().await;
             let writer = guard.as_mut().ok_or("BadResource: socket is closed")?;
-            writer.shutdown().await.map_err(|e| io_error_message(&e, "closeWrite"))?;
+            writer
+                .shutdown()
+                .await
+                .map_err(|e| io_error_message(&e, "closeWrite"))?;
             Ok(Outcome::Text(String::new()))
         };
         Ok(Self::spawn_promise(agent, gc.nogc(), future))
     }
 
-    fn close<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn close<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let rid = Self::rid_arg(agent, &args, 0, gc.reborrow())?;
         if let Some(socket) = Self::resources(agent).sockets.remove(rid) {
             socket.detached.send_replace(true);
@@ -517,7 +625,12 @@ impl SocketsExt {
         Ok(Value::Undefined)
     }
 
-    fn start_tls<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn start_tls<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let rid = Self::rid_arg(agent, &args, 0, gc.reborrow())?;
         let hostname = Self::string_arg(agent, &args, 1, gc.reborrow())?;
         let json = Self::string_arg(agent, &args, 2, gc.reborrow())?;
@@ -537,15 +650,24 @@ impl SocketsExt {
                 (Some(Reader::Tcp(reader)), Some(Writer::Tcp(writer))) => reader
                     .reunite(writer)
                     .map_err(|_| "BadResource: socket halves don't match".to_string())?,
-                (Some(Reader::Tls(_)), _) => return Err("InvalidData: the connection is already TLS".to_string()),
+                (Some(Reader::Tls(_)), _) => {
+                    return Err("InvalidData: the connection is already TLS".to_string());
+                }
                 _ => return Err("NotSupported: startTls needs an open TCP connection".to_string()),
             };
-            tls_handshake(&sockets, tcp, &hostname, &options).await.map(Outcome::Text)
+            tls_handshake(&sockets, tcp, &hostname, &options)
+                .await
+                .map(Outcome::Text)
         };
         Ok(Self::spawn_promise(agent, gc.nogc(), future))
     }
 
-    fn set_nodelay<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn set_nodelay<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let rid = Self::rid_arg(agent, &args, 0, gc.reborrow())?;
         let nodelay = matches!(args.get(1), Value::Boolean(true));
         let socket = Self::resources(agent).sockets.get(rid);
@@ -561,7 +683,12 @@ impl SocketsExt {
         Ok(Value::from(applied))
     }
 
-    fn listener_close<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn listener_close<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let rid = Self::rid_arg(agent, &args, 0, gc.reborrow())?;
         if let Some(listener) = Self::resources(agent).listeners.remove(rid) {
             listener.closed.send_replace(true);
@@ -579,7 +706,11 @@ fn bind_tcp(hostname: &str, port: u16, reuse_port: bool) -> io::Result<TcpListen
         .to_socket_addrs()?
         .next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no address for host"))?;
-    let domain = if addr.is_ipv4() { socket2::Domain::IPV4 } else { socket2::Domain::IPV6 };
+    let domain = if addr.is_ipv4() {
+        socket2::Domain::IPV4
+    } else {
+        socket2::Domain::IPV6
+    };
     let socket = socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
     socket.set_reuse_address(true)?;
     #[cfg(unix)]

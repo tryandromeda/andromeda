@@ -5,14 +5,17 @@
 //! Terminal access behind the stdin/stdout APIs in namespace/mod.ts.
 //! Raw mode is restored however the process exits, or the shell is left unusable.
 
-use std::io::{IsTerminal, Write};
 #[cfg(not(unix))]
 use std::io::Read;
+use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use andromeda_core::{Extension, ExtensionOp, HostData, MacroTask};
 use nova_vm::{
-    ecmascript::{Agent, ArgumentsList, ExceptionType, JsResult, PromiseCapability, Value, uint8_array_copy_to_vec},
+    ecmascript::{
+        Agent, ArgumentsList, ExceptionType, JsResult, PromiseCapability, Value,
+        uint8_array_copy_to_vec,
+    },
     engine::{Bindable, GcScope, Global},
 };
 
@@ -27,7 +30,11 @@ fn read_stdin(size: usize, generation: u64) -> std::io::Result<Vec<u8>> {
         if CANCEL_GENERATION.load(Ordering::SeqCst) != generation {
             return Ok(Vec::new());
         }
-        let mut fds = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+        let mut fds = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
         let ready = unsafe { libc::poll(&mut fds, 1, 50) };
         if ready < 0 {
             let error = std::io::Error::last_os_error();
@@ -43,7 +50,9 @@ fn read_stdin(size: usize, generation: u64) -> std::io::Result<Vec<u8>> {
         let n = unsafe { libc::read(libc::STDIN_FILENO, buffer.as_mut_ptr().cast(), size) };
         if n < 0 {
             let error = std::io::Error::last_os_error();
-            if error.kind() == std::io::ErrorKind::Interrupted || error.kind() == std::io::ErrorKind::WouldBlock {
+            if error.kind() == std::io::ErrorKind::Interrupted
+                || error.kind() == std::io::ErrorKind::WouldBlock
+            {
                 continue;
             }
             return Err(error);
@@ -162,7 +171,12 @@ impl TtyExt {
         }
     }
 
-    fn set_raw<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn set_raw<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let enabled = matches!(args.get(0), Value::Boolean(true));
         let cbreak = matches!(args.get(1), Value::Boolean(true));
         if !std::io::stdin().is_terminal() {
@@ -177,7 +191,9 @@ impl TtyExt {
         #[cfg(not(unix))]
         let result: std::io::Result<()> = {
             let _ = (enabled, cbreak);
-            Err(std::io::Error::other("raw mode is only supported on Unix for now"))
+            Err(std::io::Error::other(
+                "raw mode is only supported on Unix for now",
+            ))
         };
         match result {
             Ok(()) => Ok(Value::Undefined),
@@ -189,13 +205,20 @@ impl TtyExt {
         }
     }
 
-    fn console_size<'gc>(agent: &mut Agent, _this: Value, _args: ArgumentsList, gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn console_size<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        _args: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         #[cfg(unix)]
         let size = raw::console_size();
         #[cfg(not(unix))]
         let size: std::io::Result<(u16, u16)> = Err(std::io::Error::other("not a terminal"));
         match size {
-            Ok((columns, rows)) => Ok(Value::from_string(agent, format!("{columns},{rows}"), gc.nogc()).unbind()),
+            Ok((columns, rows)) => {
+                Ok(Value::from_string(agent, format!("{columns},{rows}"), gc.nogc()).unbind())
+            }
             Err(_) => Err(agent.throw_exception_with_static_message(
                 ExceptionType::Error,
                 "NotSupported: consoleSize needs a terminal",
@@ -204,7 +227,12 @@ impl TtyExt {
         }
     }
 
-    fn is_terminal<'gc>(_agent: &mut Agent, _this: Value, args: ArgumentsList, _gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn is_terminal<'gc>(
+        _agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        _gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let fd = match args.get(0) {
             Value::Integer(i) => i.into_i64(),
             _ => -1,
@@ -220,7 +248,12 @@ impl TtyExt {
 
     /// Read up to `size` bytes from stdin without blocking the event loop.
     /// Resolves empty at EOF or when cancelled. On Unix it polls on its own thread so it can be cancelled.
-    fn stdin_read<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn stdin_read<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let size = match args.get(0) {
             Value::Integer(i) => (i.into_i64().clamp(1, 1 << 20)) as usize,
             _ => 4096,
@@ -237,8 +270,13 @@ impl TtyExt {
             });
             let task = match done_rx.await {
                 Ok(Ok(bytes)) => RuntimeMacroTask::ResolvePromiseWithUint8Array(root, bytes),
-                Ok(Err(e)) => RuntimeMacroTask::RejectPromise(root, super::io_error::io_error_message(&e, "read stdin")),
-                Err(e) => RuntimeMacroTask::RejectPromise(root, format!("Error: stdin read failed: {e}")),
+                Ok(Err(e)) => RuntimeMacroTask::RejectPromise(
+                    root,
+                    super::io_error::io_error_message(&e, "read stdin"),
+                ),
+                Err(e) => {
+                    RuntimeMacroTask::RejectPromise(root, format!("Error: stdin read failed: {e}"))
+                }
             };
             let _ = tx.send(MacroTask::User(task));
         });
@@ -246,13 +284,23 @@ impl TtyExt {
     }
 
     /// Cancel pending stdin reads, which resolve with no bytes.
-    fn stdin_cancel<'gc>(_agent: &mut Agent, _this: Value, _args: ArgumentsList, _gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn stdin_cancel<'gc>(
+        _agent: &mut Agent,
+        _this: Value,
+        _args: ArgumentsList,
+        _gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         CANCEL_GENERATION.fetch_add(1, Ordering::SeqCst);
         Ok(Value::Undefined)
     }
 
     /// Set the bytes written to stdout on exit while raw mode is on (empty to clear).
-    fn set_exit_sequence<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn set_exit_sequence<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
         let sequence = binding.as_str(agent).unwrap_or("").to_string();
         #[cfg(unix)]
@@ -265,7 +313,12 @@ impl TtyExt {
     }
 
     /// Write bytes to stdout (fd 1) or stderr (fd 2) and flush.
-    fn write_bytes<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn write_bytes<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let fd = match args.get(0) {
             Value::Integer(i) => i.into_i64(),
             _ => 1,

@@ -13,11 +13,13 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use andromeda_core::{Extension, ExtensionOp, HostData, MacroTask, OpsStorage, Rid, SyncResourceTable};
+use andromeda_core::{
+    Extension, ExtensionOp, HostData, MacroTask, OpsStorage, Rid, SyncResourceTable,
+};
 use nova_vm::{
     ecmascript::{
-        Agent, ArgumentsList, ExceptionType, JsResult, PromiseCapability, Value, uint8_array_copy_to_vec,
-        uint8_array_from_slice,
+        Agent, ArgumentsList, ExceptionType, JsResult, PromiseCapability, Value,
+        uint8_array_copy_to_vec, uint8_array_from_slice,
     },
     engine::{Bindable, GcScope, Global},
 };
@@ -75,7 +77,10 @@ fn number<T: std::str::FromStr>(args: &[Arg], index: usize, what: &str) -> Resul
         .map_err(|_| format!("TypeError: {what} must be a number"))
 }
 
-fn file<'a>(files: &SyncResourceTable<FileResource>, args: &'a [Arg]) -> Result<FileResource, String> {
+fn file<'a>(
+    files: &SyncResourceTable<FileResource>,
+    args: &'a [Arg],
+) -> Result<FileResource, String> {
     let rid: u32 = number(args, 0, "rid")?;
     files
         .get(Rid::from_index(rid))
@@ -98,7 +103,9 @@ fn with_file<T>(
 fn millis(time: std::io::Result<SystemTime>) -> String {
     time.ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or("null".to_string(), |d| (d.as_secs_f64() * 1000.0).floor().to_string())
+        .map_or("null".to_string(), |d| {
+            (d.as_secs_f64() * 1000.0).floor().to_string()
+        })
 }
 
 /// A `FileInfo` as JSON, with times in epoch milliseconds. Missing fields are null.
@@ -143,7 +150,9 @@ fn file_info_json(metadata: &fs::Metadata) -> String {
 fn time_arg(args: &[Arg], index: usize, what: &str) -> Result<SystemTime, String> {
     let seconds: f64 = number(args, index, what)?;
     if !seconds.is_finite() || seconds < 0.0 {
-        return Err(format!("TypeError: {what} must be a non-negative number of seconds"));
+        return Err(format!(
+            "TypeError: {what} must be a non-negative number of seconds"
+        ));
     }
     Ok(UNIX_EPOCH + Duration::from_secs_f64(seconds))
 }
@@ -168,8 +177,8 @@ fn run(op: &str, args: &[Arg], files: &SyncResourceTable<FileResource>) -> Resul
             ok()
         }
         "readFile" => {
-            let bytes = fs::read(path)
-                .map_err(|e| io_error_message(&e, &format!("readfile '{path}'")))?;
+            let bytes =
+                fs::read(path).map_err(|e| io_error_message(&e, &format!("readfile '{path}'")))?;
             Ok(Out::Bytes(bytes))
         }
         "writeFile" => {
@@ -196,9 +205,13 @@ fn run(op: &str, args: &[Arg], files: &SyncResourceTable<FileResource>) -> Resul
             if !options.read && !options.write && !options.append {
                 return Err("Error: 'options' requires at least one option to be true".to_string());
             }
-            if (options.create || options.create_new || options.truncate) && !options.write && !options.append {
+            if (options.create || options.create_new || options.truncate)
+                && !options.write
+                && !options.append
+            {
                 return Err(
-                    "TypeError: 'create', 'createNew' and 'truncate' need 'write' or 'append'".to_string(),
+                    "TypeError: 'create', 'createNew' and 'truncate' need 'write' or 'append'"
+                        .to_string(),
                 );
             }
             let mut open = OpenOptions::new();
@@ -213,7 +226,9 @@ fn run(op: &str, args: &[Arg], files: &SyncResourceTable<FileResource>) -> Resul
                 use std::os::unix::fs::OpenOptionsExt;
                 open.mode(mode);
             }
-            let file = open.open(path).map_err(|e| io_error_message(&e, &format!("open '{path}'")))?;
+            let file = open
+                .open(path)
+                .map_err(|e| io_error_message(&e, &format!("open '{path}'")))?;
             let rid = files.push(Arc::new(Mutex::new(Some(file))));
             Ok(Out::Text(rid.index().to_string()))
         }
@@ -235,7 +250,9 @@ fn run(op: &str, args: &[Arg], files: &SyncResourceTable<FileResource>) -> Resul
             let offset: i64 = number(args, 1, "offset")?;
             let whence: u8 = number(args, 2, "whence")?;
             let from = match whence {
-                0 => SeekFrom::Start(u64::try_from(offset).map_err(|_| "TypeError: negative offset from start")?),
+                0 => SeekFrom::Start(
+                    u64::try_from(offset).map_err(|_| "TypeError: negative offset from start")?,
+                ),
                 1 => SeekFrom::Current(offset),
                 2 => SeekFrom::End(offset),
                 _ => return Err(format!("TypeError: Invalid seek mode: {whence}")),
@@ -276,7 +293,11 @@ fn run(op: &str, args: &[Arg], files: &SyncResourceTable<FileResource>) -> Resul
             ok()
         }
         "stat" | "lstat" => {
-            let metadata = if op == "stat" { fs::metadata(path) } else { fs::symlink_metadata(path) };
+            let metadata = if op == "stat" {
+                fs::metadata(path)
+            } else {
+                fs::symlink_metadata(path)
+            };
             let metadata = metadata.map_err(|e| io_error_message(&e, &format!("{op} '{path}'")))?;
             Ok(Out::Text(file_info_json(&metadata)))
         }
@@ -285,7 +306,9 @@ fn run(op: &str, args: &[Arg], files: &SyncResourceTable<FileResource>) -> Resul
             let mut entries = Vec::new();
             for entry in fs::read_dir(path).map_err(|e| io_error_message(&e, &context))? {
                 let entry = entry.map_err(|e| io_error_message(&e, &context))?;
-                let file_type = entry.file_type().map_err(|e| io_error_message(&e, &context))?;
+                let file_type = entry
+                    .file_type()
+                    .map_err(|e| io_error_message(&e, &context))?;
                 entries.push(format!(
                     "{{\"name\":{},\"isFile\":{},\"isDirectory\":{},\"isSymlink\":{}}}",
                     json_string(&entry.file_name().to_string_lossy()),
@@ -311,9 +334,14 @@ fn run(op: &str, args: &[Arg], files: &SyncResourceTable<FileResource>) -> Resul
         }
         "remove" => {
             let context = format!("remove '{path}'");
-            let metadata = fs::symlink_metadata(path).map_err(|e| io_error_message(&e, &context))?;
+            let metadata =
+                fs::symlink_metadata(path).map_err(|e| io_error_message(&e, &context))?;
             let result = if metadata.is_dir() {
-                if text(args, 1) == "true" { fs::remove_dir_all(path) } else { fs::remove_dir(path) }
+                if text(args, 1) == "true" {
+                    fs::remove_dir_all(path)
+                } else {
+                    fs::remove_dir(path)
+                }
             } else {
                 fs::remove_file(path)
             };
@@ -322,7 +350,8 @@ fn run(op: &str, args: &[Arg], files: &SyncResourceTable<FileResource>) -> Resul
         }
         "rename" => {
             let to = text(args, 1);
-            fs::rename(path, to).map_err(|e| io_error_message(&e, &format!("rename '{path}' -> '{to}'")))?;
+            fs::rename(path, to)
+                .map_err(|e| io_error_message(&e, &format!("rename '{path}' -> '{to}'")))?;
             ok()
         }
         "chmod" => {
@@ -368,11 +397,13 @@ fn run(op: &str, args: &[Arg], files: &SyncResourceTable<FileResource>) -> Resul
             ok()
         }
         "readLink" => {
-            let target = fs::read_link(path).map_err(|e| io_error_message(&e, &format!("readlink '{path}'")))?;
+            let target = fs::read_link(path)
+                .map_err(|e| io_error_message(&e, &format!("readlink '{path}'")))?;
             Ok(Out::Text(target.to_string_lossy().to_string()))
         }
         "realPath" => {
-            let real = fs::canonicalize(path).map_err(|e| io_error_message(&e, &format!("realpath '{path}'")))?;
+            let real = fs::canonicalize(path)
+                .map_err(|e| io_error_message(&e, &format!("realpath '{path}'")))?;
             Ok(Out::Text(real.to_string_lossy().to_string()))
         }
         "truncate" => {
@@ -418,7 +449,11 @@ impl FsExt {
     }
 
     /// Collect the op name and arguments. Uint8Arrays stay bytes and anything else becomes text.
-    fn collect(agent: &mut Agent, args: &ArgumentsList, mut gc: GcScope) -> JsResult<'static, (String, Vec<Arg>)> {
+    fn collect(
+        agent: &mut Agent,
+        args: &ArgumentsList,
+        mut gc: GcScope,
+    ) -> JsResult<'static, (String, Vec<Arg>)> {
         let mut values = Vec::new();
         for index in 0..args.len() {
             let value = args.get(index);
@@ -436,7 +471,12 @@ impl FsExt {
         Ok((op, values.into_iter().skip(1).collect()))
     }
 
-    fn fs_op<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn fs_op<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let (op, values) = Self::collect(agent, &args, gc.reborrow())?;
         let files = Self::files(agent);
         let capability = PromiseCapability::new(agent, gc.nogc());
@@ -450,7 +490,9 @@ impl FsExt {
                 .unwrap_or_else(|e| Err(format!("Error: filesystem task failed: {e}")));
             let task = match result {
                 Ok(Out::Text(text)) => RuntimeMacroTask::ResolvePromiseWithString(root, text),
-                Ok(Out::Bytes(bytes)) => RuntimeMacroTask::ResolvePromiseWithUint8Array(root, bytes),
+                Ok(Out::Bytes(bytes)) => {
+                    RuntimeMacroTask::ResolvePromiseWithUint8Array(root, bytes)
+                }
                 Err(message) => RuntimeMacroTask::RejectPromise(root, message),
             };
             let _ = tx.send(MacroTask::User(task));
@@ -458,7 +500,12 @@ impl FsExt {
         Ok(Value::Promise(capability.promise()).unbind())
     }
 
-    fn fs_op_sync<'gc>(agent: &mut Agent, _this: Value, args: ArgumentsList, mut gc: GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>> {
+    fn fs_op_sync<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
         let (op, values) = Self::collect(agent, &args, gc.reborrow())?;
         let files = Self::files(agent);
         match run(&op, &values, &files) {
@@ -467,7 +514,9 @@ impl FsExt {
                 let array = uint8_array_from_slice(agent, &bytes, gc.nogc()).unbind()?;
                 Ok(Value::from(array).unbind())
             }
-            Err(message) => Err(agent.throw_exception(ExceptionType::Error, message, gc.into_nogc())),
+            Err(message) => {
+                Err(agent.throw_exception(ExceptionType::Error, message, gc.into_nogc()))
+            }
         }
     }
 }

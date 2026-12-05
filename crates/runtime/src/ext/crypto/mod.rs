@@ -100,12 +100,7 @@ impl CryptoExt {
                     5,
                     false,
                 ),
-                ExtensionOp::new(
-                    "internal_subtle_raw",
-                    Self::internal_subtle_raw,
-                    5,
-                    false,
-                ),
+                ExtensionOp::new("internal_subtle_raw", Self::internal_subtle_raw, 5, false),
                 ExtensionOp::new(
                     "internal_subtle_raw_bytes",
                     Self::internal_subtle_raw_bytes,
