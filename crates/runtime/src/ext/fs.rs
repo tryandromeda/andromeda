@@ -77,10 +77,7 @@ fn number<T: std::str::FromStr>(args: &[Arg], index: usize, what: &str) -> Resul
         .map_err(|_| format!("TypeError: {what} must be a number"))
 }
 
-fn file(
-    files: &SyncResourceTable<FileResource>,
-    args: &[Arg],
-) -> Result<FileResource, String> {
+fn file(files: &SyncResourceTable<FileResource>, args: &[Arg]) -> Result<FileResource, String> {
     let rid: u32 = number(args, 0, "rid")?;
     files
         .get(Rid::from_index(rid))
