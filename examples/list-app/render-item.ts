@@ -100,7 +100,7 @@ export function renderPendingItemPreviewHtml(
   }
   if (listType === "packages") {
     const meta = pendingPackageMetadata(trimmed);
-    // Unparseable identifiers fall back to plain text.
+    // Unparsable identifiers fall back to plain text.
     return meta ? renderPackageCardHtml(meta) : escapeHtml(trimmed);
   }
   return renderMarkdown(content);
