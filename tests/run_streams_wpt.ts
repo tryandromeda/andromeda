@@ -31,6 +31,7 @@ const exclude = excluded
 const cloneDetach = args.includes("--structured-clone-detach");
 const transferFixtures = args.includes("--transfer-fixtures");
 const codecFixtures = args.includes("--codec-fixtures");
+const urlFixtures = args.includes("--url-fixtures");
 function adaptCodecFixture(source: string): string {
   if (!codecFixtures) return source;
   source = source.replaceAll(
@@ -80,6 +81,7 @@ function sanitize_unpaired_surrogates(str) {
   return result;
 }
 ` + harness.slice(end);
+harness = harness.replace("(?:{(.*)}", "(?:\\{(.*)\\}");
 
 async function run(file: string, index: number): Promise<Result> {
   let content = adaptCodecFixture(Andromeda.readTextFileSync(file));
@@ -118,6 +120,27 @@ globalThis.fetch = (input, init) => {
 };
 `
     : "";
+  if (urlFixtures) {
+    fixtureAdapter += `
+const urlFixtureFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  if (typeof input === "string") {
+    const path = new URL(input, ${JSON.stringify("file://" + file)}).pathname;
+    if (path.startsWith(${
+      JSON.stringify(root + "/")
+    }) && Andromeda.existsSync(path)) {
+      const bytes = Andromeda.readFileSync(path);
+      const response = new Response(bytes);
+      if (path.endsWith("/urlpatterntestdata.json")) {
+        response.json = async () => Function("return (" + new TextDecoder().decode(bytes) + ");")();
+      }
+      return Promise.resolve(response);
+    }
+  }
+  return urlFixtureFetch(input, init);
+};
+`;
+  }
   if (file.endsWith(".html")) {
     const scripts = Array.from(
       content.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g),
@@ -219,11 +242,20 @@ done();
   }
 }
 
-const suiteFiles = ["streams", "encoding/streams", "compression"]
+const suiteFiles = [
+  "streams",
+  "encoding/streams",
+  "compression",
+  ...(urlFixtures ? ["url", "urlpattern"] : []),
+]
   .filter((suite) => Andromeda.existsSync(root + "/" + suite))
   .flatMap((suite) => files(root + "/" + suite));
 const selected = suiteFiles.filter((file) => {
   const relative = file.slice(root.length + 1);
+  if (
+    relative.startsWith("url/") &&
+    !/^url\/(url-searchparams|urlsearchparams-[^/]+)\.any\.js$/.test(relative)
+  ) return false;
   const transferableHTML = transferFixtures &&
     /^streams\/transferable\/(readable-stream|writable-stream|transform-stream|reason)\.html$/
       .test(relative);

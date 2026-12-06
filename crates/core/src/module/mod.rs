@@ -604,28 +604,56 @@ impl ImportMap {
             .collect();
     }
 
+    /// Normalizes Windows verbatim prefixes and separators for prefix matching.
+    fn normalize_match_key(value: &str) -> String {
+        if value.contains("://") {
+            return value.to_string();
+        }
+        let stripped = value.strip_prefix(r"\\?\").unwrap_or(value);
+        stripped.replace('\\', "/")
+    }
+
     /// The longest key in `map` matching `specifier` exactly, or as a
     /// prefix ending in `/` (the import maps spec: most specific wins).
     fn lookup(map: &HashMap<String, String>, specifier: &str) -> Option<String> {
         if let Some(target) = map.get(specifier) {
             return Some(target.clone());
         }
+        let normalized = Self::normalize_match_key(specifier);
+        for (key, target) in map {
+            if Self::normalize_match_key(key) == normalized {
+                return Some(target.clone());
+            }
+        }
         map.iter()
-            .filter(|(prefix, _)| prefix.ends_with('/') && specifier.starts_with(prefix.as_str()))
-            .max_by_key(|(prefix, _)| prefix.len())
-            .map(|(prefix, target)| format!("{target}{}", &specifier[prefix.len()..]))
+            .filter_map(|(prefix, target)| {
+                let norm_prefix = Self::normalize_match_key(prefix);
+                if norm_prefix.ends_with('/') && normalized.starts_with(norm_prefix.as_str()) {
+                    Some((norm_prefix.len(), format!("{target}{}", &normalized[norm_prefix.len()..])))
+                } else {
+                    None
+                }
+            })
+            .max_by_key(|(len, _)| *len)
+            .map(|(_, resolved)| resolved)
     }
 
     /// Looks `specifier` up in the scopes that contain `base_url` (most
     /// specific first), then in the global imports.
     fn lookup_all(&self, specifier: &str, base_url: Option<&str>) -> Option<String> {
         if let Some(base) = base_url {
-            let mut scopes: Vec<(&String, &HashMap<String, String>)> = self
+            let base_norm = Self::normalize_match_key(base);
+            let mut scopes: Vec<(usize, &HashMap<String, String>)> = self
                 .scopes
                 .iter()
-                .filter(|(prefix, _)| base.starts_with(prefix.as_str()))
+                .filter_map(|(prefix, map)| {
+                    let prefix_norm = Self::normalize_match_key(prefix);
+                    base_norm
+                        .starts_with(prefix_norm.as_str())
+                        .then_some((prefix_norm.len(), map))
+                })
                 .collect();
-            scopes.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+            scopes.sort_by_key(|(len, _)| std::cmp::Reverse(*len));
             for (_, map) in scopes {
                 if let Some(target) = Self::lookup(map, specifier) {
                     return Some(target);
@@ -652,7 +680,10 @@ impl ImportMap {
     /// Remaps an already resolved specifier (an absolute path or URL) by the
     /// map's path and URL keys, e.g. `"./vendor/": "./patched/"`.
     pub fn remap_resolved(&self, resolved: &str, base_url: Option<&str>) -> Option<String> {
-        if !(resolved.starts_with('/') || resolved.contains("://")) {
+        if !(resolved.starts_with('/')
+            || resolved.contains("://")
+            || Path::new(resolved).is_absolute())
+        {
             return None;
         }
         self.lookup_all(resolved, base_url)
@@ -1853,5 +1884,19 @@ mod import_map_relative_tests {
         assert!(m.remap_resolved("/p/other.ts", None).is_none());
         // Bare specifiers aren't remapped as paths.
         assert!(m.remap_resolved("old.ts", None).is_none());
+    }
+
+    #[test]
+    fn windows_verbatim_and_backslash_scopes_match() {
+        let mut m = map(&[("widget", r"C:\proj\global.ts")]);
+        m.scopes.insert(
+            r"C:\proj\nested/".into(),
+            HashMap::from([("widget".into(), r"C:\proj\scoped.ts".into())]),
+        );
+        assert_eq!(
+            m.resolve_specifier("widget", Some(r"\\?\C:\proj\nested\main.ts"))
+                .unwrap(),
+            r"C:\proj\scoped.ts"
+        );
     }
 }

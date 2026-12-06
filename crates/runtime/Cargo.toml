@@ -49,6 +49,8 @@ saffron.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
+urlpattern.workspace = true
+regress.workspace = true
 base64-simd.workspace = true
 image = { workspace = true, optional = true }
 lru = { workspace = true, optional = true }
@@ -66,7 +68,6 @@ rusqlite = { workspace = true, optional = true, features = [
 ] }
 signal-hook.workspace = true
 socket2.workspace = true
-tempfile.workspace = true
 trust-dns-resolver.workspace = true
 libloading.workspace = true
 libffi.workspace = true

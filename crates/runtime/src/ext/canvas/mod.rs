@@ -5283,9 +5283,9 @@ fn acquire_device_and_queue(
 }
 
 fn create_wgpu_device_sync() -> Result<(wgpu::Device, wgpu::Queue), String> {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::all(),
-        ..Default::default()
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
 
     let adapter =
@@ -5293,6 +5293,7 @@ fn create_wgpu_device_sync() -> Result<(wgpu::Device, wgpu::Queue), String> {
             power_preference: wgpu::PowerPreference::default(),
             compatible_surface: None,
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         }))
         .map_err(|e| format!("failed to request wgpu adapter: {e}"))?;
 
@@ -5304,6 +5305,7 @@ fn create_wgpu_device_sync() -> Result<(wgpu::Device, wgpu::Queue), String> {
             memory_hints: Default::default(),
             trace: wgpu::Trace::default(),
             experimental_features: wgpu::ExperimentalFeatures::default(),
+            default_queue: Default::default(),
         }))
         .map_err(|e| format!("failed to request wgpu device: {e}"))?;
 

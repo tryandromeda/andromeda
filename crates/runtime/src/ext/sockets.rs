@@ -150,6 +150,7 @@ struct ConnectOptions {
     transport: String,
     hostname: Option<String>,
     port: Option<u16>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     path: Option<String>,
     #[serde(default)]
     tls: bool,
@@ -163,6 +164,7 @@ struct ListenOptions {
     transport: String,
     hostname: Option<String>,
     port: Option<u16>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     path: Option<String>,
     #[serde(default)]
     reuse_port: bool,

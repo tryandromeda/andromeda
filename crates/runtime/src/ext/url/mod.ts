@@ -4,10 +4,31 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 const webidl = (globalThis as any).webidl;
-
-const _list = Symbol("[[query]]");
-const _urlObject = Symbol("[[url object]]");
-const _updateUrlSearch = Symbol("updateUrlSearch");
+const urlParseJSON = JSON.parse;
+const urlNativeStringify = JSON.stringify;
+const urlArray = Array;
+const urlIsArray = Array.isArray;
+const urlKeys = Object.keys;
+const urlCreate = Object.create;
+const urlSetPrototype = Object.setPrototypeOf;
+function urlStringifyJSON(value: any): string {
+  function copy(value: any): any {
+    if (value === null || typeof value !== "object") return value;
+    if (urlIsArray(value)) {
+      const output = new urlArray(value.length);
+      for (let i = 0; i < value.length; i++) output[i] = copy(value[i]);
+      urlSetPrototype(output, null);
+      return output;
+    }
+    const output = urlCreate(null);
+    const keys = urlKeys(value);
+    for (let i = 0; i < keys.length; i++) {
+      output[keys[i]] = copy(value[keys[i]]);
+    }
+    return output;
+  }
+  return urlNativeStringify(copy(value));
+}
 
 function encodeURIComponent(s: string): string {
   const encoder = new TextEncoder();
@@ -64,258 +85,245 @@ function decodeURI(s: string): string {
   return decodeURIComponent(s);
 }
 
-// URLSearchParams implementation with WebIDL
+type SearchParamsState = {
+  list: [string, string][];
+  update?: (query: string) => void;
+};
+const searchParamsStates = new WeakMap<object, SearchParamsState>();
+function urlObject(value: any): boolean {
+  return value !== null &&
+    (typeof value === "object" || typeof value === "function");
+}
+function urlString(value: any): string {
+  if (typeof value === "symbol") {
+    throw new TypeError("Cannot convert a Symbol to a string");
+  }
+  const input = String(value);
+  const parts: string[] = [];
+  for (let i = 0; i < input.length; i++) {
+    const unit = input.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = input.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        parts.push(input.slice(i, i + 2));
+        i++;
+      } else parts.push("\ufffd");
+    } else parts.push(unit >= 0xdc00 && unit <= 0xdfff ? "\ufffd" : input[i]);
+  }
+  return parts.join("");
+}
+function searchParamsState(value: any): SearchParamsState {
+  const state = urlObject(value) ? searchParamsStates.get(value) : undefined;
+  if (!state) throw new TypeError("Illegal invocation");
+  return state;
+}
+function parseSearchParams(query: string): [string, string][] {
+  return urlParseJSON(__andromeda__.internal_url_form_parse(query));
+}
+function serializeSearchParams(state: SearchParamsState): string {
+  return __andromeda__.internal_url_form_serialize(
+    urlStringifyJSON(state.list),
+  );
+}
+function updateSearchParams(state: SearchParamsState): void {
+  if (state.update) state.update(serializeSearchParams(state));
+}
+function urlArguments(actual: number, count: number): void {
+  if (actual < count) throw new TypeError("Not enough arguments");
+}
+function urlIterable(value: any, iterator: any): Iterable<any> {
+  if (typeof iterator !== "function") {
+    throw new TypeError("Value is not iterable");
+  }
+  return {
+    [Symbol.iterator]() {
+      return Reflect.apply(iterator, value, []);
+    },
+  };
+}
+const searchParamsIterators = new WeakMap<
+  object,
+  { state: SearchParamsState; index: number; kind: string; done?: boolean }
+>();
+const searchParamsIteratorPrototype = Object.create(
+  Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())),
+);
+Object.defineProperties(searchParamsIteratorPrototype, {
+  next: {
+    value: function next() {
+      const iterator = urlObject(this)
+        ? searchParamsIterators.get(this)
+        : undefined;
+      if (!iterator) throw new TypeError("Illegal invocation");
+      if (iterator.done || iterator.index >= iterator.state.list.length) {
+        iterator.done = true;
+        return { value: undefined, done: true };
+      }
+      const [key, value] = iterator.state.list[iterator.index++];
+      return {
+        value: iterator.kind === "keys"
+          ? key
+          : iterator.kind === "values"
+          ? value
+          : [key, value],
+        done: false,
+      };
+    },
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  },
+  [Symbol.toStringTag]: {
+    value: "URLSearchParams Iterator",
+    configurable: true,
+  },
+});
+function searchParamsIterator(value: any, kind: string): IterableIterator<any> {
+  const state = searchParamsState(value);
+  const iterator = Object.create(searchParamsIteratorPrototype);
+  searchParamsIterators.set(iterator, { state, index: 0, kind });
+  return iterator;
+}
 class URLSearchParams {
-  [_list]: Array<[string, string]> = [];
-  [_urlObject]: URL | null = null;
-
-  constructor(
-    init:
-      | string
-      | Array<[string, string]>
-      | Record<string, string>
-      | URLSearchParams = "",
-  ) {
-    const prefix = "Failed to construct 'URLSearchParams'";
-
-    // Create branded object first
-    const self = webidl.createBranded(URLSearchParams);
-    Object.setPrototypeOf(this, self);
-
-    // Handle different init types manually (union converter might not be ready yet)
-    if (init === "" || init === null || init === undefined) {
-      this[_list] = [];
-      return;
-    }
-
-    if (typeof init === "string") {
-      // If init is a string and starts with "?", remove it
-      if (init[0] === "?") {
-        init = init.slice(1);
-      }
-      this.#parse(init);
-    } else if (Array.isArray(init)) {
-      // Sequence of sequences
-      for (let i = 0; i < init.length; i++) {
-        const pair = init[i];
-        if (pair.length !== 2) {
-          throw new TypeError(
-            `${prefix}: Item ${i} in the parameter list does not have length 2 exactly`,
-          );
+  constructor(init: any = undefined) {
+    const list: [string, string][] = [];
+    if (init == null) init = "";
+    if (urlObject(init)) {
+      const iterator = init[Symbol.iterator];
+      if (iterator != null) {
+        for (const pair of urlIterable(init, iterator)) {
+          if (!urlObject(pair)) {
+            throw new TypeError("Each query pair must be an iterable object");
+          }
+          const values = [];
+          for (const value of urlIterable(pair, pair[Symbol.iterator])) {
+            values.push(urlString(value));
+          }
+          if (values.length !== 2) {
+            throw new TypeError(
+              "Each query pair must contain exactly two values",
+            );
+          }
+          list.push([values[0], values[1]]);
         }
-        this[_list].push([String(pair[0]), String(pair[1])]);
-      }
-    } else if (typeof init === "object") {
-      // Record
-      for (const key of Object.keys(init)) {
-        this[_list].push([key, String((init as Record<string, string>)[key])]);
-      }
-    }
-  }
-
-  #parse(input: string): void {
-    this[_list] = [];
-    if (!input) return;
-
-    // urlencoded "+" means a space, so replace it before percent-decoding
-    for (const part of input.split("&")) {
-      if (part === "") continue;
-      const idx = part.indexOf("=");
-      if (idx === -1) {
-        this[_list].push([decodeURIComponent(part.replace(/\+/g, " ")), ""]);
       } else {
-        const k = decodeURIComponent(part.slice(0, idx).replace(/\+/g, " "));
-        const v = decodeURIComponent(part.slice(idx + 1).replace(/\+/g, " "));
-        this[_list].push([k, v]);
-      }
-    }
-  }
-
-  #updateUrlSearch(): void {
-    const url = this[_urlObject];
-    if (url === null) {
-      return;
-    }
-    (url as any)[_updateUrlSearch](this.toString());
-  }
-
-  append(name: string, value: string): void {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    const prefix = "Failed to execute 'append' on 'URLSearchParams'";
-    webidl.requiredArguments(arguments.length, 2, prefix);
-    name = webidl.converters.USVString(name, prefix, "Argument 1");
-    value = webidl.converters.USVString(value, prefix, "Argument 2");
-
-    this[_list].push([name, value]);
-    this.#updateUrlSearch();
-  }
-
-  delete(name: string, value?: string): void {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    const prefix = "Failed to execute 'delete' on 'URLSearchParams'";
-    webidl.requiredArguments(arguments.length, 1, prefix);
-    name = webidl.converters.USVString(name, prefix, "Argument 1");
-
-    const list = this[_list];
-    let i = 0;
-    if (value === undefined) {
-      while (i < list.length) {
-        if (list[i][0] === name) {
-          list.splice(i, 1);
-        } else {
-          i++;
+        const record = new Map<string, string>();
+        for (const key of Reflect.ownKeys(init)) {
+          if (Object.getOwnPropertyDescriptor(init, key)?.enumerable) {
+            record.set(urlString(key), urlString(init[key]));
+          }
         }
+        for (const pair of record) list.push(pair);
       }
     } else {
-      value = webidl.converters.USVString(value, prefix, "Argument 2");
-      while (i < list.length) {
-        if (list[i][0] === name && list[i][1] === value) {
-          list.splice(i, 1);
-        } else {
-          i++;
-        }
-      }
-    }
-    this.#updateUrlSearch();
-  }
-
-  get(name: string): string | null {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    const prefix = "Failed to execute 'get' on 'URLSearchParams'";
-    webidl.requiredArguments(arguments.length, 1, prefix);
-    name = webidl.converters.USVString(name, prefix, "Argument 1");
-
-    for (const [k, v] of this[_list]) {
-      if (k === name) return v;
-    }
-    return null;
-  }
-
-  getAll(name: string): string[] {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    const prefix = "Failed to execute 'getAll' on 'URLSearchParams'";
-    webidl.requiredArguments(arguments.length, 1, prefix);
-    name = webidl.converters.USVString(name, prefix, "Argument 1");
-
-    const values: string[] = [];
-    for (const [k, v] of this[_list]) {
-      if (k === name) {
-        values.push(v);
-      }
-    }
-    return values;
-  }
-
-  has(name: string, value?: string): boolean {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    const prefix = "Failed to execute 'has' on 'URLSearchParams'";
-    webidl.requiredArguments(arguments.length, 1, prefix);
-    name = webidl.converters.USVString(name, prefix, "Argument 1");
-
-    if (value !== undefined) {
-      value = webidl.converters.USVString(value, prefix, "Argument 2");
-      return this[_list].some((entry) =>
-        entry[0] === name && entry[1] === value
+      const query = urlString(init);
+      list.push(
+        ...parseSearchParams(query.startsWith("?") ? query.slice(1) : query),
       );
     }
-    return this[_list].some((entry) => entry[0] === name);
+    searchParamsStates.set(this, { list });
   }
-
-  set(name: string, value: string): void {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    const prefix = "Failed to execute 'set' on 'URLSearchParams'";
-    webidl.requiredArguments(arguments.length, 2, prefix);
-    name = webidl.converters.USVString(name, prefix, "Argument 1");
-    value = webidl.converters.USVString(value, prefix, "Argument 2");
-
-    const list = this[_list];
+  append(name: unknown, value: unknown): void {
+    const state = searchParamsState(this);
+    urlArguments(arguments.length, 2);
+    const key = urlString(name), text = urlString(value);
+    state.list.push([key, text]);
+    updateSearchParams(state);
+  }
+  delete(name: unknown, value: unknown = undefined): void {
+    const state = searchParamsState(this);
+    urlArguments(arguments.length, 1);
+    const key = urlString(name);
+    const filter = value === undefined ? undefined : urlString(value);
+    state.list = state.list.filter(([entry, val]) =>
+      entry !== key || (filter !== undefined && val !== filter)
+    );
+    updateSearchParams(state);
+  }
+  get(name: unknown): string | null {
+    const state = searchParamsState(this);
+    urlArguments(arguments.length, 1);
+    const key = urlString(name);
+    return state.list.find(([entry]) => entry === key)?.[1] ?? null;
+  }
+  getAll(name: unknown): string[] {
+    const state = searchParamsState(this);
+    urlArguments(arguments.length, 1);
+    const key = urlString(name);
+    return state.list.filter(([entry]) => entry === key).map(([, value]) =>
+      value
+    );
+  }
+  has(name: unknown, value: unknown = undefined): boolean {
+    const state = searchParamsState(this);
+    urlArguments(arguments.length, 1);
+    const key = urlString(name);
+    const filter = value === undefined ? undefined : urlString(value);
+    return state.list.some(([entry, val]) =>
+      entry === key && (filter === undefined || val === filter)
+    );
+  }
+  set(name: unknown, value: unknown): void {
+    const state = searchParamsState(this);
+    urlArguments(arguments.length, 2);
+    const key = urlString(name), text = urlString(value);
     let found = false;
-    let i = 0;
-    while (i < list.length) {
-      if (list[i][0] === name) {
-        if (!found) {
-          list[i][1] = value;
-          found = true;
-          i++;
-        } else {
-          list.splice(i, 1);
-        }
-      } else {
-        i++;
-      }
-    }
-    if (!found) {
-      list.push([name, value]);
-    }
-    this.#updateUrlSearch();
-  }
-
-  sort(): void {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    this[_list].sort((a, b) => {
-      if (a[0] < b[0]) return -1;
-      if (a[0] > b[0]) return 1;
-      return 0;
+    state.list = state.list.filter((pair) => {
+      if (pair[0] !== key) return true;
+      if (found) return false;
+      pair[1] = text;
+      found = true;
+      return true;
     });
-    this.#updateUrlSearch();
+    if (!found) state.list.push([key, text]);
+    updateSearchParams(state);
   }
-
+  sort(): void {
+    const state = searchParamsState(this);
+    state.list.sort(([a], [b]) => {
+      for (let index = 0; index < Math.min(a.length, b.length); index++) {
+        const order = a.charCodeAt(index) - b.charCodeAt(index);
+        if (order) return order;
+      }
+      return a.length - b.length;
+    });
+    updateSearchParams(state);
+  }
   toString(): string {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    return this[_list]
-      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
-      .join("&");
+    return serializeSearchParams(searchParamsState(this));
   }
-
   forEach(
-    callbackfn: (value: string, key: string, parent: URLSearchParams) => void,
-    thisArg?: any,
+    callback: (value: string, key: string, parent: URLSearchParams) => void,
+    thisArg: any = undefined,
   ): void {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    const prefix = "Failed to execute 'forEach' on 'URLSearchParams'";
-    webidl.requiredArguments(arguments.length, 1, prefix);
-
-    if (typeof callbackfn !== "function") {
-      throw new TypeError(`${prefix}: Argument 1 is not a function`);
+    const state = searchParamsState(this);
+    urlArguments(arguments.length, 1);
+    if (typeof callback !== "function") {
+      throw new TypeError("Callback must be callable");
     }
-
-    for (const [key, value] of this[_list]) {
-      callbackfn.call(thisArg, value, key, this);
+    for (let index = 0; index < state.list.length; index++) {
+      const [key, value] = state.list[index];
+      Reflect.apply(callback, thisArg, [value, key, this]);
     }
   }
-
-  *keys(): IterableIterator<string> {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    for (const [k] of this[_list]) {
-      yield k;
-    }
+  keys(): IterableIterator<string> {
+    return searchParamsIterator(this, "keys");
   }
-
-  *values(): IterableIterator<string> {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    for (const [, v] of this[_list]) {
-      yield v;
-    }
+  values(): IterableIterator<string> {
+    return searchParamsIterator(this, "values");
   }
-
-  *entries(): IterableIterator<[string, string]> {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    for (const pair of this[_list]) {
-      yield pair;
-    }
+  entries(): IterableIterator<[string, string]> {
+    return searchParamsIterator(this, "entries");
   }
-
-  [Symbol.iterator](): IterableIterator<[string, string]> {
-    return this.entries();
-  }
-
   get size(): number {
-    webidl.assertBranded(this, URLSearchParams.prototype);
-    return this[_list].length;
+    return searchParamsState(this).list.length;
   }
 }
-
-// Configure URLSearchParams interface with WebIDL
+Object.defineProperty(URLSearchParams.prototype, Symbol.iterator, {
+  value: URLSearchParams.prototype.entries,
+  writable: true,
+  configurable: true,
+});
 webidl.configureInterface(URLSearchParams);
 
 // URL implementation with WebIDL
@@ -336,9 +344,9 @@ class URL {
     Object.setPrototypeOf(this, self);
 
     // Parse the URL
-    const parsed = base ?
-      __andromeda__.internal_url_parse(url, base) :
-      __andromeda__.internal_url_parse_no_base(url);
+    const parsed = base
+      ? __andromeda__.internal_url_parse(url, base)
+      : __andromeda__.internal_url_parse_no_base(url);
 
     if (parsed.startsWith("Error:")) {
       throw new TypeError("Invalid URL");
@@ -346,7 +354,7 @@ class URL {
     this.#serialized = parsed;
   }
 
-  [_updateUrlSearch](value: string): void {
+  #updateUrlSearch(value: string): void {
     this.#serialized = __andromeda__.internal_url_set_search(
       this.#serialized,
       value,
@@ -593,7 +601,8 @@ class URL {
     webidl.assertBranded(this, URL.prototype);
     if (this.#queryObject === null) {
       this.#queryObject = new URLSearchParams(this.search);
-      (this.#queryObject as any)[_urlObject] = this;
+      searchParamsState(this.#queryObject).update = (query) =>
+        this.#updateUrlSearch(query);
     }
     return this.#queryObject;
   }
@@ -601,8 +610,7 @@ class URL {
   #updateSearchParams(): void {
     if (this.#queryObject !== null) {
       const newSearch = this.search.slice(1);
-      const newParams = new URLSearchParams(newSearch);
-      (this.#queryObject as any)[_list] = (newParams as any)[_list];
+      searchParamsState(this.#queryObject).list = parseSearchParams(newSearch);
     }
   }
 
@@ -623,11 +631,14 @@ const blobObjectStore: Map<string, Blob> = new Map();
 
 (URL as any).createObjectURL = function createObjectURL(obj: Blob): string {
   if (!(obj instanceof Blob)) {
-    throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
+    throw new TypeError(
+      "Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.",
+    );
   }
-  const id = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ?
-    crypto.randomUUID() :
-    `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
+  const id =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
   const url = `blob:null/${id}`;
   blobObjectStore.set(url, obj);
   return url;
@@ -646,10 +657,10 @@ webidl.converters["URL"] = webidl.createInterfaceConverter(
   URL.prototype,
 );
 
-webidl.converters["URLSearchParams"] = webidl.createInterfaceConverter(
-  "URLSearchParams",
-  URLSearchParams.prototype,
-);
+webidl.converters["URLSearchParams"] = (value: unknown) => {
+  searchParamsState(value);
+  return value;
+};
 
 webidl.converters[
   "sequence<sequence<USVString>> or record<USVString, USVString> or USVString"

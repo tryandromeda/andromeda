@@ -1131,6 +1131,12 @@ declare namespace __andromeda__ {
    */
   export function internal_text_encode(input: string): string;
 
+  export function internal_url_form_parse(query: string): string;
+  export function internal_url_form_serialize(pairs: string): string;
+  export function internal_url_pattern_parse(input: string): string;
+  export function internal_url_pattern_exec(id: number, input: string, test: boolean): string;
+  export function internal_url_pattern_release(id: number): void;
+
   export function internal_stream_encoding(label: string): string;
   export function internal_stream_codec_create(kind: string, format: string, fatal: boolean, ignoreBOM: boolean): number;
   export function internal_stream_codec_process(id: number, input: ArrayBuffer, finish: boolean): [Uint8Array | string, boolean];

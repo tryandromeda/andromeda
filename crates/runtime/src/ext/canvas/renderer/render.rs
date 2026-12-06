@@ -158,8 +158,8 @@ impl Renderer {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
         });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -170,7 +170,7 @@ impl Renderer {
                 module: &module,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
+                buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: 4 * 4, // 4 floats (x, y, u, v)
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &[
@@ -185,7 +185,7 @@ impl Renderer {
                             shader_location: 1,
                         },
                     ],
-                }],
+                })],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
@@ -219,8 +219,8 @@ impl Renderer {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth24PlusStencil8,
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: wgpu::StencilState {
                     front: wgpu::StencilFaceState {
                         compare: wgpu::CompareFunction::Equal,
@@ -244,7 +244,7 @@ impl Renderer {
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },
-            multiview: None,
+            multiview_mask: None,
         });
 
         let background = device.create_texture(&wgpu::TextureDescriptor {
@@ -260,6 +260,7 @@ impl Renderer {
             },
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         let srgb_view_format = match format {
@@ -286,6 +287,7 @@ impl Renderer {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: resolve_view_formats,
+            texture_binding_view_dimension: None,
         });
 
         // Stencil texture sample count must match the color attachment's
@@ -303,6 +305,7 @@ impl Renderer {
             },
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         // Create default sampler for texture operations
@@ -313,7 +316,7 @@ impl Renderer {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
 
@@ -331,6 +334,7 @@ impl Renderer {
             },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         // Initialize the default texture with white color
@@ -424,6 +428,7 @@ impl Renderer {
                 }),
                 occlusion_query_set: None,
                 timestamp_writes: None,
+                multiview_mask: None,
             });
 
             pass.set_pipeline(&self.pipeline);
@@ -475,6 +480,7 @@ impl Renderer {
                 }),
                 occlusion_query_set: None,
                 timestamp_writes: None,
+                multiview_mask: None,
             });
         }
         self.queue.submit([encoder.finish()]);
@@ -537,7 +543,9 @@ impl Renderer {
                     timeout: None,
                 })
                 .unwrap();
-            let mapped_data = buffer_slice.get_mapped_range();
+            let mapped_data = buffer_slice
+                .get_mapped_range()
+                .expect("mapped bitmap readback buffer");
 
             // Remove row padding directly from the mapped view.
             let mut unpadded_data =
@@ -1390,6 +1398,7 @@ impl Renderer {
             },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         // Upload image data to texture
@@ -1617,7 +1626,7 @@ impl Renderer {
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Stencil Pipeline Layout"),
                 bind_group_layouts: &[],
-                push_constant_ranges: &[],
+                immediate_size: 0,
             });
 
         let stencil_pipeline =
@@ -1630,7 +1639,7 @@ impl Renderer {
                         module: &module,
                         entry_point: Some("vs_main"),
                         compilation_options: Default::default(),
-                        buffers: &[wgpu::VertexBufferLayout {
+                        buffers: &[Some(wgpu::VertexBufferLayout {
                             array_stride: 8, // 2 floats (x, y)
                             step_mode: wgpu::VertexStepMode::Vertex,
                             attributes: &[wgpu::VertexAttribute {
@@ -1638,7 +1647,7 @@ impl Renderer {
                                 offset: 0,
                                 shader_location: 0,
                             }],
-                        }],
+                        })],
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &module,
@@ -1661,8 +1670,8 @@ impl Renderer {
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: wgpu::TextureFormat::Depth24PlusStencil8,
-                        depth_write_enabled: false,
-                        depth_compare: wgpu::CompareFunction::Always,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
                         stencil: wgpu::StencilState {
                             front: wgpu::StencilFaceState {
                                 compare: wgpu::CompareFunction::Always,
@@ -1686,7 +1695,7 @@ impl Renderer {
                         mask: !0,
                         alpha_to_coverage_enabled: false,
                     },
-                    multiview: None,
+                    multiview_mask: None,
                 });
 
         // Convert path to triangles using a simple fan triangulation
@@ -1736,6 +1745,7 @@ impl Renderer {
             }),
             occlusion_query_set: None,
             timestamp_writes: None,
+            multiview_mask: None,
         });
 
         pass.set_pipeline(&stencil_pipeline);

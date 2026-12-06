@@ -384,6 +384,19 @@ fn imports(source: &str, id: &str, context: &BuildContext) -> Result<Vec<Import>
 }
 
 fn resolve_file(path: &Path) -> Result<String> {
+    // Windows verbatim paths do not normalize forward slashes in Win32 file APIs.
+    #[cfg(windows)]
+    let normalized;
+    #[cfg(windows)]
+    let path = {
+        let text = path.to_string_lossy();
+        if text.contains('/') {
+            normalized = PathBuf::from(text.replace('/', "\\"));
+            normalized.as_path()
+        } else {
+            path
+        }
+    };
     let mut candidates = vec![path.to_path_buf()];
     if path.extension().is_none() {
         for extension in ["ts", "tsx", "mts", "js", "jsx", "mjs"] {
@@ -555,16 +568,15 @@ mod tests {
                 .ends_with("remote.ts")
         );
         assert!(
-            context
-                .resolve("extra", &nested)
-                .unwrap()
-                .ends_with("maps/extra.ts")
+            Path::new(&context.resolve("extra", &nested).unwrap()).ends_with("maps/extra.ts")
         );
         assert!(
-            context
-                .resolve("https://cdn.example/module.ts", &nested)
-                .unwrap()
-                .ends_with("vendor/module.ts")
+            Path::new(
+                &context
+                    .resolve("https://cdn.example/module.ts", &nested)
+                    .unwrap()
+            )
+            .ends_with("vendor/module.ts")
         );
     }
 

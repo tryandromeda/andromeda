@@ -61,6 +61,7 @@ struct OpenOptionsJson {
     create: bool,
     #[serde(default)]
     create_new: bool,
+    #[cfg_attr(not(unix), allow(dead_code))]
     mode: Option<u32>,
 }
 

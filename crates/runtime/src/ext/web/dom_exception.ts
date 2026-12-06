@@ -52,11 +52,14 @@ const DOMExceptionCode: Record<DOMExceptionName, number> = {
   InvalidNodeTypeError: 24,
   DataCloneError: 25,
 };
+const domExceptionCodes = new WeakMap<object, number>();
 class DOMException extends Error {
   static readonly INDEX_SIZE_ERR = 1;
+  static readonly DOMSTRING_SIZE_ERR = 2;
   static readonly HIERARCHY_REQUEST_ERR = 3;
   static readonly WRONG_DOCUMENT_ERR = 4;
   static readonly INVALID_CHARACTER_ERR = 5;
+  static readonly NO_DATA_ALLOWED_ERR = 6;
   static readonly NO_MODIFICATION_ALLOWED_ERR = 7;
   static readonly NOT_FOUND_ERR = 8;
   static readonly NOT_SUPPORTED_ERR = 9;
@@ -66,6 +69,7 @@ class DOMException extends Error {
   static readonly INVALID_MODIFICATION_ERR = 13;
   static readonly NAMESPACE_ERR = 14;
   static readonly INVALID_ACCESS_ERR = 15;
+  static readonly VALIDATION_ERR = 16;
   static readonly TYPE_MISMATCH_ERR = 17;
   static readonly SECURITY_ERR = 18;
   static readonly NETWORK_ERR = 19;
@@ -82,11 +86,20 @@ class DOMException extends Error {
   ) {
     super(message);
     this.name = name;
-    (this as any).code = DOMExceptionCode[name] || 0;
+    domExceptionCodes.set(this, DOMExceptionCode[name] || 0);
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
 
+Object.defineProperty(DOMException.prototype, "code", {
+  get() {
+    const code = domExceptionCodes.get(this);
+    if (code === undefined) throw new TypeError("Illegal invocation");
+    return code;
+  },
+  enumerable: true,
+  configurable: true,
+});
 Object.defineProperty(DOMException, "name", {
   value: "DOMException",
   configurable: true,
