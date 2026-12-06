@@ -1,6 +1,5 @@
-# hotpath Cloud performance regression and budgets config.
-#
-# Docs: https://hotpath.rs/cloud
+# Report regressions without blocking pull requests.
+pr_check = "off"
 
 [functions]
 min_percent_total = 2
@@ -25,14 +24,3 @@ judged = false
 min_percent_change = 50
 metrics = ["avg", "total"]
 min_calls = 1
-
-# Specify thread names to compare. List only threads expected to have
-# the same workload across runs. Unlisted threads are ignored.
-#
-# [threads]
-# names = ["main"]
-#
-# [threads.alloc]
-# judged = false
-# min_percent_change = 20
-# metrics = ["total"]
