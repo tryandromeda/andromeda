@@ -1,0 +1,21 @@
+[package]
+name = "andromeda-ext-canvas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+hotpath = ["hotpath/hotpath"]
+
+[dependencies]
+andromeda-core.workspace = true
+nova_vm = { workspace = true, features = ["typescript"] }
+base64-simd.workspace = true
+cosmic-text.workspace = true
+futures.workspace = true
+hotpath.workspace = true
+image.workspace = true
+lru.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true

@@ -174,7 +174,7 @@ pub trait ModuleLoader: Send + Sync {
     /// Load a module from a specifier
     fn load_module(&self, specifier: &str) -> ModuleResult<String>;
 
-    /// Resolve a module specifier relative to a base path
+    /// Resolve an import to a stable identity within a runtime.
     fn resolve_specifier(&self, specifier: &str, base: Option<&str>) -> ModuleResult<String>;
 
     /// Check if a module exists
@@ -195,7 +195,7 @@ impl FileSystemModuleLoader {
     pub fn new(base_path: impl Into<PathBuf>) -> Self {
         Self {
             base_path: base_path.into(),
-            extensions: vec!["ts", "js", "mjs", "json"],
+            extensions: vec!["ts", "js", "mjs", "json", "mts", "tsx", "jsx"],
             cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -203,7 +203,7 @@ impl FileSystemModuleLoader {
     pub fn new_with_cache_size(base_path: impl Into<PathBuf>, cache_size: usize) -> Self {
         Self {
             base_path: base_path.into(),
-            extensions: vec!["ts", "js", "mjs", "json"],
+            extensions: vec!["ts", "js", "mjs", "json", "mts", "tsx", "jsx"],
             cache: Arc::new(Mutex::new(HashMap::with_capacity(cache_size))),
         }
     }
@@ -227,7 +227,7 @@ impl FileSystemModuleLoader {
     /// Resolve file with extension fallbacks
     fn resolve_with_extensions(&self, path: &Path) -> Option<PathBuf> {
         // Try exact path first
-        if path.exists() {
+        if path.is_file() {
             return Some(path.to_path_buf());
         }
 
@@ -255,7 +255,7 @@ impl FileSystemModuleLoader {
 
 impl ModuleLoader for FileSystemModuleLoader {
     fn load_module(&self, specifier: &str) -> ModuleResult<String> {
-        let path = self.base_path.join(specifier);
+        let path = self.base_path.join(file_specifier_path(specifier)?);
         let resolved_path = self
             .resolve_with_extensions(&path)
             .ok_or_else(|| RuntimeError::module_not_found(specifier).boxed())?;
@@ -291,44 +291,86 @@ impl ModuleLoader for FileSystemModuleLoader {
     }
 
     fn resolve_specifier(&self, specifier: &str, base: Option<&str>) -> ModuleResult<String> {
+        let specifier_path = file_specifier_path(specifier)?;
         let path = if specifier.starts_with("./") || specifier.starts_with("../") {
-            // Relative import
-            if let Some(base) = base {
-                let base_path = Path::new(base).parent().unwrap_or(Path::new("."));
-                base_path.join(specifier)
-            } else {
-                PathBuf::from(specifier)
-            }
-        } else if specifier.starts_with('/') {
-            // Absolute path
-            PathBuf::from(specifier)
+            let base_path = base.map(file_specifier_path).transpose()?;
+            base_path
+                .as_deref()
+                .and_then(Path::parent)
+                .unwrap_or(&self.base_path)
+                .join(specifier_path)
         } else {
-            self.base_path.join(specifier)
+            self.base_path.join(specifier_path)
         };
-
-        // Normalize the path
-        let normalized = path.canonicalize().or_else(|_| {
-            // If canonicalize fails, try with extensions
-            self.resolve_with_extensions(&path).ok_or_else(|| {
-                RuntimeError::module_resolution_error(format!(
-                    "Cannot resolve path: {}",
-                    path.display()
-                ))
-                .boxed()
-            })
-        })?;
+        let resolved = self
+            .resolve_with_extensions(&path)
+            .ok_or_else(|| RuntimeError::module_not_found(specifier).boxed())?;
+        let normalized = resolved.canonicalize().unwrap_or(resolved);
 
         Ok(normalized.to_string_lossy().to_string())
     }
 
     fn module_exists(&self, specifier: &str) -> bool {
-        let path = self.base_path.join(specifier);
-        self.resolve_with_extensions(&path).is_some()
+        file_specifier_path(specifier).is_ok_and(|path| {
+            self.resolve_with_extensions(&self.base_path.join(path))
+                .is_some()
+        })
     }
 
     fn supported_extensions(&self) -> Vec<&'static str> {
         self.extensions.clone()
     }
+}
+
+fn module_url(specifier: &str) -> Option<url::Url> {
+    if Path::new(specifier).is_absolute() {
+        return None;
+    }
+    url::Url::parse(specifier).ok()
+}
+
+fn file_specifier_path(specifier: &str) -> ModuleResult<PathBuf> {
+    match module_url(specifier) {
+        Some(url) if url.scheme() == "file" => url
+            .to_file_path()
+            .map_err(|_| RuntimeError::module_not_found(specifier).boxed()),
+        Some(_) => Err(RuntimeError::module_not_found(specifier).boxed()),
+        None => Ok(PathBuf::from(specifier)),
+    }
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => continue,
+            Component::ParentDir
+                if matches!(
+                    normalized.components().next_back(),
+                    Some(Component::Normal(_))
+                ) =>
+            {
+                normalized.pop();
+            }
+            Component::ParentDir if normalized.has_root() => continue,
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized
+}
+
+pub(crate) fn absolute_referrer(referrer: &Path) -> String {
+    let text = referrer.to_string_lossy();
+    if module_url(&text).is_some() {
+        return text.into_owned();
+    }
+    let absolute = if referrer.is_absolute() {
+        referrer.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(referrer)
+    };
+    normalize_path(&absolute).to_string_lossy().into_owned()
 }
 
 /// HTTP-based module loader
@@ -362,6 +404,9 @@ impl Default for HttpModuleLoader {
 #[hotpath::measure_all]
 impl ModuleLoader for HttpModuleLoader {
     fn load_module(&self, specifier: &str) -> ModuleResult<String> {
+        if !self.module_exists(specifier) {
+            return Err(RuntimeError::module_not_found(specifier).boxed());
+        }
         // Check cache first
         {
             let cache = self.cache.lock().unwrap();
@@ -398,7 +443,7 @@ impl ModuleLoader for HttpModuleLoader {
     fn resolve_specifier(&self, specifier: &str, base: Option<&str>) -> ModuleResult<String> {
         if specifier.starts_with("http://") || specifier.starts_with("https://") {
             Ok(specifier.to_string())
-        } else if let Some(base) = base {
+        } else if let Some(base) = base.filter(|_| module_url(specifier).is_none()) {
             // Resolve relative to base URL
             if base.starts_with("http://") || base.starts_with("https://") {
                 let base_url = url::Url::parse(base).map_err(|e| {
@@ -464,8 +509,8 @@ impl CompositeModuleLoader {
 
     pub fn default_loaders() -> Self {
         let mut composite = Self::new();
-        composite.add_loader(Box::new(FileSystemModuleLoader::new(".")));
         composite.add_loader(Box::new(HttpModuleLoader::new()));
+        composite.add_loader(Box::new(FileSystemModuleLoader::new(".")));
         composite
     }
 
@@ -568,9 +613,108 @@ impl ImportMap {
         Ok(import_map)
     }
 
+    /// Resolves the map's `./` and `../` entries (keys, targets, scopes) against
+    /// `base_dir`. Bare targets are left alone.
+    pub fn resolve_relative_to(&mut self, base_dir: &Path) {
+        let fix = |value: &str| -> String {
+            if !(value.starts_with("./")
+                || value.starts_with("../")
+                || value == "."
+                || value == "..")
+            {
+                return value.to_string();
+            }
+            let joined = normalize_path(&base_dir.join(value));
+            let mut out = Self::normalize_match_key(&joined.to_string_lossy());
+            if value.ends_with('/') && !out.ends_with('/') {
+                out.push('/');
+            }
+            out
+        };
+        let fix_map = |map: &HashMap<String, String>| -> HashMap<String, String> {
+            map.iter()
+                .map(|(key, value)| (fix(key), fix(value)))
+                .collect()
+        };
+        self.imports = fix_map(&self.imports);
+        self.scopes = self
+            .scopes
+            .iter()
+            .map(|(scope, map)| (fix(scope), fix_map(map)))
+            .collect();
+        self.integrity = self
+            .integrity
+            .iter()
+            .map(|(key, value)| (fix(key), value.clone()))
+            .collect();
+    }
+
+    /// Normalizes Windows verbatim prefixes and separators for prefix matching.
+    fn normalize_match_key(value: &str) -> String {
+        if value.contains("://") {
+            return value.to_string();
+        }
+        let stripped = value.strip_prefix(r"\\?\").unwrap_or(value);
+        stripped.replace('\\', "/")
+    }
+
+    /// The longest key in `map` matching `specifier` exactly, or as a
+    /// prefix ending in `/` (the import maps spec: most specific wins).
+    fn lookup(map: &HashMap<String, String>, specifier: &str) -> Option<String> {
+        if let Some(target) = map.get(specifier) {
+            return Some(target.clone());
+        }
+        let normalized = Self::normalize_match_key(specifier);
+        for (key, target) in map {
+            if Self::normalize_match_key(key) == normalized {
+                return Some(target.clone());
+            }
+        }
+        map.iter()
+            .filter_map(|(prefix, target)| {
+                let norm_prefix = Self::normalize_match_key(prefix);
+                if norm_prefix.ends_with('/') && normalized.starts_with(norm_prefix.as_str()) {
+                    Some((
+                        norm_prefix.len(),
+                        format!("{target}{}", &normalized[norm_prefix.len()..]),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .max_by_key(|(len, _)| *len)
+            .map(|(_, resolved)| resolved)
+    }
+
+    /// Looks `specifier` up in the scopes that contain `base_url` (most
+    /// specific first), then in the global imports.
+    fn lookup_all(&self, specifier: &str, base_url: Option<&str>) -> Option<String> {
+        if let Some(base) = base_url {
+            let base_norm = Self::normalize_match_key(base);
+            let mut scopes: Vec<(usize, &HashMap<String, String>)> = self
+                .scopes
+                .iter()
+                .filter_map(|(prefix, map)| {
+                    let prefix_norm = Self::normalize_match_key(prefix);
+                    base_norm
+                        .starts_with(prefix_norm.as_str())
+                        .then_some((prefix_norm.len(), map))
+                })
+                .collect();
+            scopes.sort_by_key(|(len, _)| std::cmp::Reverse(*len));
+            for (_, map) in scopes {
+                if let Some(target) = Self::lookup(map, specifier) {
+                    return Some(target);
+                }
+            }
+        }
+        Self::lookup(&self.imports, specifier)
+    }
+
     /// Resolve a bare specifier using the import map
     pub fn resolve_specifier(&self, specifier: &str, base_url: Option<&str>) -> Option<String> {
-        // Check if it's a relative or absolute specifier (should not be mapped)
+        // Relative and absolute specifiers are resolved first, then remapped
+        // by `remap_resolved`.
         if specifier.starts_with("./")
             || specifier.starts_with("../")
             || specifier.starts_with("/")
@@ -578,42 +722,42 @@ impl ImportMap {
         {
             return None;
         }
+        self.lookup_all(specifier, base_url)
+    }
 
-        // Try scope-specific mappings first if we have a base URL
-        if let Some(base) = base_url {
-            for (scope_prefix, scope_map) in &self.scopes {
-                if base.starts_with(scope_prefix) {
-                    // Try exact match first
-                    if let Some(resolved) = scope_map.get(specifier) {
-                        return Some(resolved.clone());
-                    }
+    /// Remaps an already resolved specifier (an absolute path or URL) by the
+    /// map's path and URL keys, e.g. `"./vendor/": "./patched/"`.
+    pub fn remap_resolved(&self, resolved: &str, base_url: Option<&str>) -> Option<String> {
+        if !(resolved.starts_with('/')
+            || resolved.contains("://")
+            || Path::new(resolved).is_absolute())
+        {
+            return None;
+        }
+        self.lookup_all(resolved, base_url)
+    }
 
-                    // Try prefix match
-                    for (prefix, target) in scope_map {
-                        if specifier.starts_with(prefix) && prefix.ends_with('/') {
-                            let suffix = &specifier[prefix.len()..];
-                            return Some(format!("{target}{suffix}"));
-                        }
-                    }
-                }
+    pub(crate) fn map_specifier(&self, specifier: &str, base: &str) -> Option<String> {
+        if let Some(mapped) = self.resolve_specifier(specifier, Some(base)) {
+            return Some(mapped);
+        }
+        let resolved = if let Some(url) = module_url(specifier) {
+            if url.scheme() == "file" {
+                url.to_file_path().ok()?.to_string_lossy().into_owned()
+            } else {
+                url.into()
             }
-        }
-
-        // Try global imports
-        // Exact match first
-        if let Some(resolved) = self.imports.get(specifier) {
-            return Some(resolved.clone());
-        }
-
-        // Prefix match for directories
-        for (prefix, target) in &self.imports {
-            if specifier.starts_with(prefix) && prefix.ends_with('/') {
-                let suffix = &specifier[prefix.len()..];
-                return Some(format!("{target}{suffix}"));
-            }
-        }
-
-        None
+        } else if let Some(url) = module_url(base).filter(|url| !url.cannot_be_a_base()) {
+            url.join(specifier).ok()?.into()
+        } else if Path::new(specifier).is_absolute() {
+            absolute_referrer(Path::new(specifier))
+        } else if specifier.starts_with("./") || specifier.starts_with("../") {
+            let directory = Path::new(base).parent()?;
+            absolute_referrer(&directory.join(specifier))
+        } else {
+            return None;
+        };
+        self.remap_resolved(&resolved, Some(base))
     }
 
     /// Merge another import map into this one
@@ -683,15 +827,10 @@ impl ModuleLoader for ImportMapModuleLoader {
     }
 
     fn resolve_specifier(&self, specifier: &str, base: Option<&str>) -> ModuleResult<String> {
-        // Try import map resolution first
-        if let Some(mapped_specifier) = self.import_map.resolve_specifier(specifier, base) {
-            // Use the mapped specifier
-            return self
-                .fallback_loader
-                .resolve_specifier(&mapped_specifier, base);
+        let referrer = base.unwrap_or(&self.base_url);
+        if let Some(mapped) = self.import_map.map_specifier(specifier, referrer) {
+            return self.fallback_loader.resolve_specifier(&mapped, None);
         }
-
-        // Fall back to standard resolution
         self.fallback_loader.resolve_specifier(specifier, base)
     }
 
@@ -1734,5 +1873,96 @@ mod tests {
         let hash2 = record.source_hash.clone().unwrap();
 
         assert_ne!(hash1, hash2);
+    }
+}
+
+#[cfg(test)]
+mod import_map_relative_tests {
+    use super::*;
+
+    fn map(imports: &[(&str, &str)]) -> ImportMap {
+        ImportMap {
+            imports: imports
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn relative_entries_resolve_against_the_config_folder() {
+        let mut m = map(&[
+            ("@/", "./src/"),
+            ("up", "../shared/up.ts"),
+            ("./old.ts", "./new.ts"),
+            ("react", "npm:react@18"),
+            ("x/", "https://esm.sh/x/"),
+        ]);
+        m.scopes.insert(
+            "./vendor/".to_string(),
+            HashMap::from([("u".to_string(), "./vendor/u.ts".to_string())]),
+        );
+        m.resolve_relative_to(Path::new("/proj"));
+        assert_eq!(m.imports["@/"], "/proj/src/");
+        assert_eq!(m.imports["up"], "/shared/up.ts");
+        assert_eq!(m.imports["/proj/old.ts"], "/proj/new.ts");
+        assert_eq!(m.imports["react"], "npm:react@18");
+        assert_eq!(m.imports["x/"], "https://esm.sh/x/");
+        assert_eq!(m.scopes["/proj/vendor/"]["u"], "/proj/vendor/u.ts");
+    }
+
+    #[test]
+    fn the_longest_prefix_wins() {
+        let m = map(&[("@/", "/a/"), ("@/lib/", "/b/")]);
+        assert_eq!(m.resolve_specifier("@/lib/x.ts", None).unwrap(), "/b/x.ts");
+        assert_eq!(m.resolve_specifier("@/y.ts", None).unwrap(), "/a/y.ts");
+    }
+
+    #[test]
+    fn the_most_specific_scope_wins() {
+        let mut m = map(&[("u", "/global.ts")]);
+        m.scopes
+            .insert("/p/".into(), HashMap::from([("u".into(), "/p.ts".into())]));
+        m.scopes.insert(
+            "/p/deep/".into(),
+            HashMap::from([("u".into(), "/deep.ts".into())]),
+        );
+        assert_eq!(
+            m.resolve_specifier("u", Some("/p/deep/m.ts")).unwrap(),
+            "/deep.ts"
+        );
+        assert_eq!(m.resolve_specifier("u", Some("/p/m.ts")).unwrap(), "/p.ts");
+        assert_eq!(
+            m.resolve_specifier("u", Some("/other.ts")).unwrap(),
+            "/global.ts"
+        );
+    }
+
+    #[test]
+    fn resolved_paths_can_be_remapped() {
+        let m = map(&[("/p/old.ts", "/p/new.ts"), ("/p/vendor/", "/p/patched/")]);
+        assert_eq!(m.remap_resolved("/p/old.ts", None).unwrap(), "/p/new.ts");
+        assert_eq!(
+            m.remap_resolved("/p/vendor/a.ts", None).unwrap(),
+            "/p/patched/a.ts"
+        );
+        assert!(m.remap_resolved("/p/other.ts", None).is_none());
+        // Bare specifiers aren't remapped as paths.
+        assert!(m.remap_resolved("old.ts", None).is_none());
+    }
+
+    #[test]
+    fn windows_verbatim_and_backslash_scopes_match() {
+        let mut m = map(&[("widget", r"C:\proj\global.ts")]);
+        m.scopes.insert(
+            r"C:\proj\nested/".into(),
+            HashMap::from([("widget".into(), r"C:\proj\scoped.ts".into())]),
+        );
+        assert_eq!(
+            m.resolve_specifier("widget", Some(r"\\?\C:\proj\nested\main.ts"))
+                .unwrap(),
+            r"C:\proj\scoped.ts"
+        );
     }
 }

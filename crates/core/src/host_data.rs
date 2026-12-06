@@ -3,9 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     future::Future,
+    ops::Deref,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
@@ -14,20 +15,50 @@ use std::{
 };
 
 use anymap::AnyMap;
+use nova_vm::{ecmascript::SourceTextModule, engine::Global};
 use tokio::task::JoinHandle;
 
-use crate::{MacroTask, RuntimeError, RuntimeResult, TaskId};
+use crate::{EventLoopProxy, MacroTask, RuntimeError, RuntimeResult, TaskId};
 
 pub type OpsStorage = AnyMap;
 
 pub type LocalOpsStorage = RefCell<OpsStorage>;
 
-/// Data created and used by the Runtime.
 pub struct HostData<UserMacroTask> {
-    /// Storage used by the built-in functions.
-    pub storage: LocalOpsStorage,
-    /// Send macro tasks to the event loop.
     pub macro_task_tx: Sender<MacroTask<UserMacroTask>>,
+    pub(crate) extension_data: ExtensionHostData,
+}
+
+impl<UserMacroTask: Send + 'static> HostData<UserMacroTask> {
+    pub fn new(macro_task_tx: Sender<MacroTask<UserMacroTask>>) -> Self {
+        Self {
+            extension_data: ExtensionHostData::new(EventLoopProxy::new(macro_task_tx.clone())),
+            macro_task_tx,
+        }
+    }
+}
+
+impl<UserMacroTask> HostData<UserMacroTask> {
+    pub fn macro_task_tx(&self) -> Sender<MacroTask<UserMacroTask>> {
+        self.macro_task_tx.clone()
+    }
+}
+
+impl<UserMacroTask> Deref for HostData<UserMacroTask> {
+    type Target = ExtensionHostData;
+
+    fn deref(&self) -> &Self::Target {
+        &self.extension_data
+    }
+}
+
+/// Realm-thread state and scheduling shared by all extensions.
+pub struct ExtensionHostData {
+    pub storage: LocalOpsStorage,
+    pub(crate) extension_module_roots: RefCell<Vec<Global<SourceTextModule<'static>>>>,
+    event_loop_proxy: EventLoopProxy,
+    wait_for_tasks: Cell<bool>,
+    diagnostics: RefCell<Vec<RuntimeError>>,
     /// Counter of active macro tasks.
     pub macro_task_count: Arc<AtomicU32>,
     /// Registry of async tasks.
@@ -36,20 +67,40 @@ pub struct HostData<UserMacroTask> {
     pub task_count: Arc<AtomicU32>,
 }
 
-impl<UserMacroTask> HostData<UserMacroTask> {
-    pub fn new(macro_task_tx: Sender<MacroTask<UserMacroTask>>) -> Self {
+impl ExtensionHostData {
+    fn new(event_loop_proxy: EventLoopProxy) -> Self {
         Self {
             storage: RefCell::new(AnyMap::new()),
-            macro_task_tx,
+            extension_module_roots: RefCell::default(),
+            event_loop_proxy,
+            wait_for_tasks: Cell::new(true),
+            diagnostics: RefCell::default(),
             macro_task_count: Arc::new(AtomicU32::new(0)),
             tasks: RefCell::default(),
             task_count: Arc::default(),
         }
     }
 
-    /// Get an owned sender to the macro tasks event loop.
-    pub fn macro_task_tx(&self) -> Sender<MacroTask<UserMacroTask>> {
-        self.macro_task_tx.clone()
+    pub fn event_loop_proxy(&self) -> EventLoopProxy {
+        self.event_loop_proxy.clone()
+    }
+
+    /// Record a non-fatal diagnostic for the host to report.
+    pub fn report_diagnostic(&self, error: RuntimeError) {
+        self.diagnostics.borrow_mut().push(error);
+    }
+
+    pub fn take_diagnostics(&self) -> Vec<RuntimeError> {
+        self.diagnostics.take()
+    }
+
+    /// Let the loop exit without waiting for outstanding background tasks.
+    pub fn stop_waiting_for_tasks(&self) {
+        self.wait_for_tasks.set(false);
+    }
+
+    pub(crate) fn has_pending_tasks(&self) -> bool {
+        self.wait_for_tasks.get() && self.macro_task_count.load(Ordering::Acquire) > 0
     }
 
     /// Spawn an async task in the Tokio Runtime that self-registers and unregisters automatically.
@@ -61,10 +112,13 @@ impl<UserMacroTask> HostData<UserMacroTask> {
     {
         let macro_task_count = self.macro_task_count.clone();
         macro_task_count.fetch_add(1, Ordering::Release);
+        // The count drops exactly once, when the future is dropped (done or aborted).
+        // Don't also decrement in `abort_macro_task`: the counter would wrap.
+        let guard = MacroTaskGuard(macro_task_count);
 
         let task_handle = tokio::spawn(async move {
+            let _guard = guard;
             future.await;
-            macro_task_count.fetch_sub(1, Ordering::Release);
         });
 
         let task_id = TaskId::from_index(self.task_count.fetch_add(1, Ordering::Relaxed));
@@ -76,21 +130,14 @@ impl<UserMacroTask> HostData<UserMacroTask> {
     /// Abort a MacroTask execution given its [TaskId].
     pub fn abort_macro_task(&self, task_id: TaskId) {
         let tasks = self.tasks.borrow();
-        let Some(task) = tasks.get(&task_id) else {
-            eprintln!("abort_macro_task: task {} not found", task_id.index());
-            return;
-        };
-        task.abort();
-
-        // Manually decrease the macro tasks counter as the task was aborted.
-        self.macro_task_count.fetch_sub(1, Ordering::Release);
+        if let Some(task) = tasks.get(&task_id) {
+            task.abort();
+        }
     }
 
     /// Clear a MacroTask given its [TaskId].
     pub fn clear_macro_task(&self, task_id: TaskId) {
-        if self.tasks.borrow_mut().remove(&task_id).is_none() {
-            eprintln!("clear_macro_task: task {} not found", task_id.index());
-        }
+        self.tasks.borrow_mut().remove(&task_id);
     }
 
     /// Abort a MacroTask execution given its [TaskId] with proper error handling.
@@ -99,10 +146,8 @@ impl<UserMacroTask> HostData<UserMacroTask> {
         let task = tasks
             .get(&task_id)
             .ok_or_else(|| RuntimeError::task_error(task_id.index(), "Task not found"))?;
+        // Dropping the aborted future releases its count (see spawn_macro_task).
         task.abort();
-
-        // Manually decrease the macro tasks counter as the task was aborted.
-        self.macro_task_count.fetch_sub(1, Ordering::Release);
         Ok(())
     }
 
@@ -113,5 +158,14 @@ impl<UserMacroTask> HostData<UserMacroTask> {
             .remove(&task_id)
             .ok_or_else(|| RuntimeError::task_error(task_id.index(), "Task not found"))?;
         Ok(())
+    }
+}
+
+/// Releases one pending-macro-task count when dropped.
+struct MacroTaskGuard(Arc<AtomicU32>);
+
+impl Drop for MacroTaskGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
     }
 }

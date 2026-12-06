@@ -1,7 +1,9 @@
-// Comprehensive test suite for Andromeda.serve
+// Comprehensive test suite for serve
 // Tests all example patterns in one server
 
-console.log("🚀 Andromeda.serve Test Suite\n");
+import { serve } from "andromeda:http";
+
+console.log("serve Test Suite\n");
 
 // In-memory data stores for testing
 const users = [
@@ -16,7 +18,7 @@ let todos = [
 ];
 let nextTodoId = 3;
 
-Andromeda.serve(async (req) => {
+serve(async (req) => {
   const url = new URL(req.url);
   const path = url.pathname;
   const method = req.method;
@@ -28,7 +30,7 @@ Andromeda.serve(async (req) => {
   if (path === "/" && method === "GET") {
     return new Response(
       JSON.stringify({
-        message: "Andromeda.serve Test Suite",
+        message: "serve Test Suite",
         version: "1.0.0",
         examples: {
           basic: [
@@ -451,8 +453,8 @@ Andromeda.serve(async (req) => {
   );
 });
 
-console.log("✅ Server running on http://127.0.0.1:8080/");
-console.log("\n📋 Test Commands:");
+console.log("Server running on http://127.0.0.1:8080/");
+console.log("\nTest Commands:");
 console.log("  # Basic");
 console.log("  curl http://127.0.0.1:8080/");
 console.log("  curl http://127.0.0.1:8080/hello");

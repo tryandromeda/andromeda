@@ -4,19 +4,19 @@
 
 use crate::config::{AndromedaConfig, ConfigManager};
 use crate::error::{CliError, CliResult, print_error};
+use crate::loader::demo_module_loader;
+use crate::profile;
 use crate::repl::highlighter::JsHighlighter;
 use crate::repl::prompt::ReplPrompt;
 use crate::repl::validator::JsValidator;
 use crate::styles::format_js_value;
-use andromeda_core::{HostData, RuntimeHostHooks};
-use andromeda_runtime::{RuntimeMacroTask, recommended_builtins, recommended_extensions};
+use andromeda_core::{ExtensionSet, HostData, RuntimeHostHooks};
 use console::Style;
 use nova_vm::{
     ecmascript::{
         Agent, AgentOptions, ArgumentsList, Behaviour, BuiltinFunctionArgs, GcAgent,
         InternalMethods, JsResult, Object, OrdinaryObject, PropertyDescriptor, PropertyKey,
-        String as NovaString, Value, create_builtin_function, parse_module, parse_script,
-        script_evaluation,
+        String as NovaString, Value, create_builtin_function, parse_script, script_evaluation,
     },
     engine::{Bindable, GcScope, Scopable},
 };
@@ -60,8 +60,11 @@ pub fn run_repl_with_config(
     let (_macro_task_tx, _macro_task_rx) = mpsc::channel();
     let host_data = HostData::new(_macro_task_tx);
 
-    let host_hooks = RuntimeHostHooks::new(host_data);
-    let host_hooks: &RuntimeHostHooks<RuntimeMacroTask> = &*Box::leak(Box::new(host_hooks));
+    let mut extensions = ExtensionSet::resolve(profile::extensions(vec![], false))?;
+    let host_hooks = RuntimeHostHooks::new(host_data)
+        .with_module_loader(demo_module_loader(false))
+        .with_extensions(&extensions);
+    let host_hooks: &RuntimeHostHooks<()> = &*Box::leak(Box::new(host_hooks));
 
     let mut agent = GcAgent::new(
         AgentOptions {
@@ -76,36 +79,21 @@ pub fn run_repl_with_config(
     let create_global_this_value: Option<for<'a> fn(&mut Agent, GcScope<'a, '_>) -> Object<'a>> =
         None;
 
-    let initialize_global: Option<fn(&mut Agent, Object, GcScope)> = if effective_expose_internals {
-        Some(initialize_global_object_with_internals)
-    } else {
-        Some(initialize_global_object)
-    };
-
+    let mut installation = Ok(());
     let realm = agent.create_realm(
         create_global_object,
         create_global_this_value,
-        initialize_global,
+        Some(
+            |agent: &mut Agent, global: Object<'_>, mut gc: GcScope<'_, '_>| {
+                installation = extensions.install(agent, global, gc.reborrow());
+                if installation.is_ok() && effective_expose_internals {
+                    install_internals(agent, global, gc);
+                }
+            },
+        ),
     );
 
-    // Load builtin JavaScript sources
-    agent.run_in_realm(&realm, |agent, mut gc| {
-        for builtin in recommended_builtins() {
-            let realm_obj = agent.current_realm(gc.nogc());
-            let source_text = NovaString::from_str(agent, builtin, gc.nogc());
-            let script = match parse_script(agent, source_text, realm_obj, true, None, gc.nogc()) {
-                Ok(script) => script,
-                Err(errors) => {
-                    handle_parse_errors(errors, "<builtin>", builtin);
-                    std::process::exit(1);
-                }
-            };
-            if script_evaluation(agent, script.unbind(), gc.reborrow()).is_err() {
-                eprintln!("Warning: Error loading builtin module");
-                handle_runtime_error_with_message("Script evaluation failed".to_string());
-            }
-        }
-    });
+    installation?;
 
     let welcome_style = Style::new().cyan().bold();
     let version_style = Style::new().dim();
@@ -252,104 +240,15 @@ pub fn run_repl_with_config(
             }
         });
 
+        for diagnostic in host_hooks.host_data.take_diagnostics() {
+            print_error(diagnostic.into());
+        }
         evaluation_count += 1;
         println!();
     }
 }
 
-fn initialize_global_object(agent: &mut Agent, global_object: Object, mut gc: GcScope) {
-    let andromeda_obj =
-        OrdinaryObject::create_empty_object(agent, gc.nogc()).scope(agent, gc.nogc());
-    let property_key = PropertyKey::from_static_str(agent, "__andromeda__", gc.nogc());
-    global_object
-        .internal_define_own_property(
-            agent,
-            property_key.unbind(),
-            PropertyDescriptor {
-                value: Some(andromeda_obj.get(agent).into()),
-                writable: Some(true),
-                enumerable: Some(false),
-                configurable: Some(true),
-                ..Default::default()
-            },
-            gc.reborrow(),
-        )
-        .unwrap();
-
-    let mut extensions = recommended_extensions();
-    for extension in &mut extensions {
-        for (idx, file) in extension.files.iter().enumerate() {
-            let specifier = format!("<ext:{}:{}>", extension.name, idx);
-            let source_text = NovaString::from_str(agent, file, gc.nogc());
-            let module = match parse_module(
-                agent,
-                source_text,
-                agent.current_realm(gc.nogc()),
-                Some(std::rc::Rc::new(specifier.clone())),
-                gc.nogc(),
-            ) {
-                Ok(module) => module,
-                Err(errors) => {
-                    handle_parse_errors(errors, &specifier, file);
-                    std::process::exit(1);
-                }
-            };
-            if agent
-                .run_module(module.unbind(), None, gc.reborrow())
-                .unbind()
-                .is_err()
-            {
-                eprintln!("Warning: Error loading extension {}", specifier);
-                handle_runtime_error_with_message("Module evaluation failed".to_string());
-            }
-        }
-        // Register native ops
-        for op in &extension.ops {
-            let function = create_builtin_function(
-                agent,
-                Behaviour::Regular(op.function),
-                BuiltinFunctionArgs::new(op.args, op.name),
-                gc.nogc(),
-            );
-            let property_key = PropertyKey::from_static_str(agent, op.name, gc.nogc());
-            if op.global {
-                global_object
-                    .internal_define_own_property(
-                        agent,
-                        property_key.unbind(),
-                        PropertyDescriptor {
-                            value: Some(Value::from(function).unbind()),
-                            ..Default::default()
-                        },
-                        gc.reborrow(),
-                    )
-                    .unwrap();
-            } else {
-                Object::from(andromeda_obj.get(agent))
-                    .internal_define_own_property(
-                        agent,
-                        property_key.unbind(),
-                        PropertyDescriptor {
-                            value: Some(Value::from(function).unbind()),
-                            ..Default::default()
-                        },
-                        gc.reborrow(),
-                    )
-                    .unwrap();
-            }
-        }
-
-        // Run storage initializer for the extension (if any) so extension storage types are inserted
-        if let Some(storage_hook) = extension.storage.take() {
-            let host_data = agent.get_host_data();
-            let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-            let mut storage = host_data.storage.borrow_mut();
-            (storage_hook)(&mut storage)
-        }
-    }
-}
-
-fn initialize_global_object_with_internals(agent: &mut Agent, global: Object, mut gc: GcScope) {
+fn install_internals(agent: &mut Agent, global: Object, mut gc: GcScope) {
     fn detach_array_buffer<'gc>(
         agent: &mut Agent,
         _this: Value,
@@ -372,25 +271,48 @@ fn initialize_global_object_with_internals(agent: &mut Agent, global: Object, mu
         agent: &mut Agent,
         _this: Value,
         _args: ArgumentsList,
-        gc: GcScope<'gc, '_>,
+        mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         let create_global_object: Option<for<'a> fn(&mut Agent, GcScope<'a, '_>) -> Object<'a>> =
             None;
         let create_global_this_value: Option<
             for<'a> fn(&mut Agent, GcScope<'a, '_>) -> Object<'a>,
         > = None;
+        let mut extensions = match ExtensionSet::resolve(profile::extensions(vec![], false)) {
+            Ok(extensions) => extensions,
+            Err(error) => {
+                return Err(agent.throw_exception(
+                    nova_vm::ecmascript::ExceptionType::Error,
+                    error.to_string(),
+                    gc.into_nogc(),
+                ));
+            }
+        };
+        let mut installation = Ok(());
         let realm = agent
             .create_realm(
                 create_global_object,
                 create_global_this_value,
-                Some(initialize_global_object_with_internals),
-                gc,
+                Some(
+                    |agent: &mut Agent, global: Object<'_>, mut gc: GcScope<'_, '_>| {
+                        installation = extensions.install(agent, global, gc.reborrow());
+                        if installation.is_ok() {
+                            install_internals(agent, global, gc);
+                        }
+                    },
+                ),
+                gc.reborrow(),
             )
             .unbind();
+        if let Err(error) = installation {
+            return Err(agent.throw_exception(
+                nova_vm::ecmascript::ExceptionType::Error,
+                error.to_string(),
+                gc.into_nogc(),
+            ));
+        }
         Ok(Value::from(realm.global_object(agent)).unbind())
     }
-    initialize_global_object(agent, global, gc.reborrow());
-    ().unbind();
     let obj = OrdinaryObject::create_empty_object(agent, gc.nogc()).unbind();
     let nova_obj = obj.scope(agent, gc.nogc());
     let property_key = PropertyKey::from_static_str(agent, "__nova__", gc.nogc());

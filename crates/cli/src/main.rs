@@ -5,42 +5,24 @@
 use andromeda_core::RuntimeFile;
 use clap::{CommandFactory, Parser as ClapParser, Subcommand};
 use clap_complete::{Shell, generate};
-use console::Style;
-use libsui::find_section;
 use std::io;
 use std::path::PathBuf;
 
-mod bundle;
-use bundle::bundle;
-mod compile;
-use compile::{ANDROMEDA_CONFIG_SECTION, ANDROMEDA_JS_CODE_SECTION, EmbeddedConfig, compile};
-mod repl;
-use repl::run_repl_with_config;
-mod run;
-mod styles;
-use run::run;
-mod error;
-use error::{CliResult, init_error_reporting, print_error};
-mod format;
-use format::{FormatResult, format_file};
-mod helper;
-use helper::{find_formattable_files_for_format, find_formattable_files_for_lint};
-mod lint;
-use lint::lint_file_with_config;
-mod config;
-mod lsp;
-mod task;
+use andromeda::{
+    config::{AndromedaConfig, ConfigFormat, ConfigManager},
+    error::{self, CliResult, init_error_reporting, print_error},
+    repl::run_repl_with_config,
+    run, styles,
+};
+
 mod upgrade;
-use config::{AndromedaConfig, ConfigFormat, ConfigManager};
-use lsp::run_lsp_server;
-use task::run_task;
 
 /// A JavaScript runtime
 #[derive(Debug, ClapParser)]
 #[command(name = "andromeda")]
 #[command(
-    about = "The coolest JavaScript Runtime",
-    long_about = "JS/TS Runtime in rust powered by Nova with no transpilation needed.",
+    about = "Andromeda reference CLI",
+    long_about = "Run JavaScript and TypeScript with a reference profile of Andromeda extensions.",
     version = env!("CARGO_PKG_VERSION"),
     author = "Andromeda Team",
 )]
@@ -60,13 +42,10 @@ enum Command {
         #[arg(short, long)]
         no_strict: bool,
 
-        /// Run an HTTP-serving script in parallel across N OS threads.
-        /// When set, `Andromeda.serve(handler)` inside the script will
-        /// spawn (N - 1) additional Worker instances and all instances
-        /// bind the same port via SO_REUSEPORT. If passed without a
-        /// value, defaults to the number of available CPUs.
-        #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "0")]
-        parallel: Option<usize>,
+        /// Download remote (http/https) modules again instead of using the
+        /// cached copies.
+        #[arg(long)]
+        reload: bool,
 
         /// The file to run
         #[arg(required = true)]
@@ -75,25 +54,6 @@ enum Command {
         /// Additional arguments (ignored by CLI, passed to Andromeda runtime)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
-    },
-
-    /// Compiles a js file into a single-file executable
-    Compile {
-        // The path of the file to compile the executable for
-        #[arg(required = true)]
-        path: PathBuf,
-
-        // The output binary location
-        #[arg(required = true)]
-        out: PathBuf,
-
-        /// Enable verbose output in the compiled binary
-        #[arg(short, long)]
-        verbose: bool,
-
-        /// Disable strict mode in the compiled binary
-        #[arg(short = 's', long)]
-        no_strict: bool,
     },
 
     /// Start an interactive REPL (Read-Eval-Print Loop)
@@ -109,12 +69,6 @@ enum Command {
         /// Disable garbage collection
         #[arg(long)]
         disable_gc: bool,
-    },
-    /// Formats the specified files or directories
-    Fmt {
-        /// The file(s) or directory(ies) to format
-        #[arg(required = false)]
-        paths: Vec<PathBuf>,
     },
     /// Generate shell completion scripts
     Completions {
@@ -136,34 +90,6 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Bundle and minify a JavaScript/TypeScript file
-    Bundle {
-        /// The input file to bundle
-        #[arg(required = true)]
-        input: PathBuf,
-
-        /// The output file to write the bundled code
-        #[arg(required = true)]
-        output: PathBuf,
-    },
-
-    /// Lint JavaScript/TypeScript files
-    #[command(visible_alias = "check")]
-    Lint {
-        /// The file(s) or directory(ies) to lint
-        #[arg(required = false)]
-        paths: Vec<PathBuf>,
-    },
-
-    /// Start Language Server Protocol (LSP) server
-    Lsp,
-
-    /// Run tasks defined in configuration
-    Task {
-        /// The task name to run. If not provided, lists all available tasks
-        task_name: Option<String>,
-    },
-
     /// Configuration file management
     Config {
         #[command(subcommand)]
@@ -212,10 +138,7 @@ enum ConfigFileFormat {
 
 #[hotpath::main(percentiles = [50, 95, 99], limit = 10)]
 fn main() {
-    // Initialize beautiful error reporting from CLI
     init_error_reporting();
-    // Also initialize the enhanced error reporting from core
-    andromeda_core::ErrorReporter::init();
 
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -243,35 +166,6 @@ fn run_main() -> CliResult<()> {
         })?;
     let _tokio_guard = rt.enter();
 
-    // Check if this is currently a single-file executable
-    if let Ok(Some(js)) = find_section(ANDROMEDA_JS_CODE_SECTION) {
-        // Try to load embedded config, fall back to defaults if not found
-        let (verbose, no_strict) = match find_section(ANDROMEDA_CONFIG_SECTION) {
-            Ok(Some(config_bytes)) => {
-                match serde_json::from_slice::<EmbeddedConfig>(config_bytes) {
-                    Ok(config) => (config.verbose, config.no_strict),
-                    Err(_) => {
-                        // If config is corrupted or in old format, use defaults
-                        (false, false)
-                    }
-                }
-            }
-            _ => {
-                // No config section found (old binary format), use defaults
-                (false, false)
-            }
-        };
-
-        return run(
-            verbose,
-            no_strict,
-            vec![RuntimeFile::Embedded {
-                path: String::from("internal"),
-                content: js,
-            }],
-        );
-    }
-
     use std::env;
     let mut raw_args: Vec<String> = env::args().collect();
 
@@ -288,14 +182,14 @@ fn run_main() -> CliResult<()> {
                 disable_gc: false,
             },
         }
-    } else if !raw_args.is_empty() && raw_args[0].ends_with(".ts") {
+    } else if is_script_path(&raw_args[0]) {
         let path = raw_args[0].clone();
         let args = raw_args[1..].to_vec();
         Cli {
             command: Command::Run {
                 verbose: false,
                 no_strict: false,
-                parallel: None,
+                reload: false,
                 path,
                 args,
             },
@@ -304,177 +198,46 @@ fn run_main() -> CliResult<()> {
         Cli::parse()
     };
 
-    let nova_result: CliResult<()> = (move || -> CliResult<()> {
-        match args.command {
-            Command::Run {
-                verbose,
-                no_strict,
-                parallel,
-                path,
-                args: _,
-            } => {
-                if let Some(n) = parallel {
-                    let resolved = if n == 0 {
-                        std::thread::available_parallelism()
-                            .map(|p| p.get())
-                            .unwrap_or(1)
-                    } else {
-                        n
-                    };
-                    // Surface to JS via env. `Andromeda.serve(...)` reads
-                    // this as a default for the `parallel` option.
-                    // SAFETY only set before the runtime starts; no
-                    // other thread reads env at this point.
-                    unsafe {
-                        std::env::set_var("ANDROMEDA_JOBS", resolved.to_string());
-                    }
-                }
-                let runtime_file = RuntimeFile::Local { path };
-                run::run(verbose, no_strict, vec![runtime_file])
-            }
-            Command::Compile {
-                path,
-                out,
-                verbose,
-                no_strict,
-            } => {
-                compile(out.as_path(), path.as_path(), verbose, no_strict).map_err(|e| {
-                    error::CliError::compile_error(
-                        format!("Compilation failed: {e}"),
-                        path.clone(),
-                        out.clone(),
-                        Some(e),
-                    )
-                })?;
-                let mut config_info = Vec::new();
-                if verbose {
-                    config_info.push("verbose mode enabled");
-                }
-                if no_strict {
-                    config_info.push("strict mode disabled");
-                }
-                let config_str = if !config_info.is_empty() {
-                    format!(" ({})", config_info.join(", "))
-                } else {
-                    String::new()
-                };
-                println!("Created output binary at {out:?}{config_str}");
-                Ok(())
-            }
-            Command::Repl {
-                expose_internals,
-                print_internals,
-                disable_gc,
-            } => {
-                // Load configuration
-                let config = ConfigManager::load_or_default(None);
-                run_repl_with_config(expose_internals, print_internals, disable_gc, Some(config))
-                    .map_err(|e| error::CliError::repl_error(format!("REPL failed: {e}"), Some(e)))
-            }
-            Command::Fmt { paths } => {
-                let config = ConfigManager::load_or_default(None);
-
-                let files_to_format = find_formattable_files_for_format(&paths, &config.format)?;
-                if files_to_format.is_empty() {
-                    let warning = Style::new().yellow().apply_to("Warning");
-                    eprintln!("{warning} No matching files found.");
-                    return Ok(());
-                }
-
-                let mut already_formatted_count = 0;
-                let mut formatted_count = 0;
-
-                for path in &files_to_format {
-                    match format_file(path)? {
-                        FormatResult::Changed => {
-                            let label = Style::new().green().apply_to("Format");
-                            eprintln!("{label} {}", path.display());
-                            formatted_count += 1;
-                        }
-                        FormatResult::AlreadyFormatted => already_formatted_count += 1,
-                    }
-                }
-
-                let total = formatted_count + already_formatted_count;
-                if formatted_count > 0 {
-                    let plural = if formatted_count == 1 { "" } else { "s" };
-                    eprintln!();
-                    eprintln!(
-                        "Formatted {formatted_count} file{plural} ({already_formatted_count} unchanged of {total})."
-                    );
-                } else {
-                    let plural = if total == 1 { "" } else { "s" };
-                    eprintln!("Checked {total} file{plural}.");
-                }
-
-                Ok(())
-            }
-            Command::Completions { shell } => {
-                generate_completions(shell);
-                Ok(())
-            }
-            Command::Upgrade {
-                force,
-                version,
-                dry_run,
-            } => upgrade::run_upgrade(force, version, dry_run),
-            Command::Bundle { input, output } => {
-                bundle(input.to_str().unwrap(), output.to_str().unwrap())?;
-                println!("Bundled and minified to {output:?}");
-                Ok(())
-            }
-            Command::Lint { paths } => {
-                let config = ConfigManager::load_or_default(None);
-
-                let files_to_lint = find_formattable_files_for_lint(&paths, &config.lint)?;
-                if files_to_lint.is_empty() {
-                    let warning = console::Style::new().yellow().apply_to("Warning");
-                    eprintln!("{warning} No matching files found.");
-                    return Ok(());
-                }
-
-                let mut total_issues = 0usize;
-                let mut had_read_errors = false;
-                for path in &files_to_lint {
-                    let label = console::Style::new().green().apply_to("Lint");
-                    eprintln!("{label} {}", path.display());
-                    match lint_file_with_config(path, Some(config.clone())) {
-                        Ok(count) => total_issues += count,
-                        Err(e) => {
-                            print_error(e);
-                            had_read_errors = true;
-                        }
-                    }
-                }
-
-                if total_issues > 0 {
-                    eprintln!();
-                    let plural = if total_issues == 1 { "" } else { "s" };
-                    eprintln!("Found {total_issues} issue{plural}.");
-                }
-
-                if total_issues > 0 || had_read_errors {
-                    std::process::exit(1);
-                }
-                Ok(())
-            }
-            Command::Lsp => {
-                run_lsp_server().map_err(|e| {
-                    error::CliError::runtime_error(
-                        format!("LSP server failed: {e}"),
-                        None,
-                        None,
-                        None,
-                        None,
-                    )
-                })?;
-                Ok(())
-            }
-            Command::Task { task_name } => run_task(task_name).map_err(|e| *e),
-            Command::Config { action } => handle_config_command(action),
+    match args.command {
+        Command::Run {
+            verbose,
+            no_strict,
+            reload,
+            path,
+            args,
+        } => {
+            let runtime_file = RuntimeFile::Local { path };
+            run::run_with_reload(verbose, no_strict, vec![runtime_file], reload, args)
         }
-    })();
-    nova_result
+        Command::Repl {
+            expose_internals,
+            print_internals,
+            disable_gc,
+        } => {
+            // Load configuration
+            let config = ConfigManager::load_or_default(None);
+            run_repl_with_config(expose_internals, print_internals, disable_gc, Some(config))
+                .map_err(|e| error::CliError::repl_error(format!("REPL failed: {e}"), Some(e)))
+        }
+        Command::Completions { shell } => {
+            generate_completions(shell);
+            Ok(())
+        }
+        Command::Upgrade {
+            force,
+            version,
+            dry_run,
+        } => upgrade::run_upgrade(force, version, dry_run),
+        Command::Config { action } => handle_config_command(action),
+    }
+}
+
+/// A script `andromeda <file>` runs without the `run` subcommand.
+fn is_script_path(arg: &str) -> bool {
+    std::path::Path::new(arg)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "ts" | "tsx" | "mts" | "js" | "jsx" | "mjs"))
 }
 
 fn generate_completions(shell: Option<Shell>) {

@@ -1,10 +1,12 @@
 // Test basic HTTP functionality
 
+import { serve } from "andromeda:http";
+
 console.log("Testing HTTP server...");
-console.log("Andromeda.serve:", typeof Andromeda.serve);
+console.log("serve:", typeof serve);
 
 // Simple test with Response object
-Andromeda.serve((req) => {
+serve((req) => {
   console.log("Request received!");
   console.log("Method:", req.method);
   console.log("URL:", req.url);

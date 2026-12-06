@@ -1,3 +1,5 @@
+import { Window, createWindow } from "andromeda:window";
+
 const CELL = 24;
 const COLS = 28;
 const ROWS = 20;
@@ -101,7 +103,7 @@ function opposite(a: Dir, b: Dir): boolean {
   );
 }
 
-const win = Andromeda.createWindow({
+const win = createWindow({
   title: "Andromeda Snake",
   width: WIDTH,
   height: HEIGHT,
@@ -476,7 +478,7 @@ function render() {
 
 let frameCount = 0;
 const fpsStart = Date.now();
-await Andromeda.Window.mainloop(() => {
+await Window.mainloop(() => {
   frameCount++;
   update();
   render();

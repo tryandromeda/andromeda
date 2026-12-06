@@ -18,6 +18,10 @@ use thiserror::Error;
 #[derive(Error, Diagnostic, Debug)]
 #[allow(clippy::result_large_err)]
 pub enum CliError {
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Core(#[from] Box<RuntimeError>),
+
     #[error("File not found: {}", path.display())]
     #[diagnostic(
         code(andromeda::cli::file_not_found),
@@ -64,19 +68,6 @@ pub enum CliError {
         source_code: Option<NamedSource<String>>,
         #[label("error occurred here")]
         error_span: Option<SourceSpan>,
-    },
-
-    #[error("Compilation failed: {reason}")]
-    #[diagnostic(
-        code(andromeda::cli::compile_error),
-        help("Check that you have write permissions for the output directory.")
-    )]
-    CompileError {
-        reason: String,
-        input_path: PathBuf,
-        output_path: PathBuf,
-        #[source]
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
 
     #[error("REPL error: {message}")]
@@ -132,41 +123,6 @@ pub enum CliError {
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
 
-    #[error("Formatting error: {message}")]
-    #[diagnostic(
-        code(andromeda::cli::format_error),
-        help(
-            "Check that the file is valid JavaScript/TypeScript and that dprint is configured correctly"
-        )
-    )]
-    FormatError {
-        message: String,
-        #[source]
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
-    },
-
-    #[error("Task error: {message}")]
-    #[diagnostic(
-        code(andromeda::cli::task_error),
-        help("Check your task configuration in andromeda.toml")
-    )]
-    TaskError {
-        message: String,
-        task_name: Option<String>,
-    },
-
-    #[error("Bundle failed at {stage} stage for {}", input_path.display())]
-    #[diagnostic(
-        code(andromeda::cli::bundle_failed),
-        help("Check the source file for the reported diagnostics and re-run the bundle command.")
-    )]
-    BundleError {
-        input_path: PathBuf,
-        stage: BundleStage,
-        message: String,
-        diagnostics: Vec<String>,
-    },
-
     #[error("Upgrade failed during {operation}: {message}")]
     #[diagnostic(
         code(andromeda::cli::upgrade_failed),
@@ -178,36 +134,6 @@ pub enum CliError {
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
-
-    #[error("LSP error in {component}: {message}")]
-    #[diagnostic(
-        code(andromeda::cli::lsp_failed),
-        help("Try restarting the editor's LSP client and check the andromeda LSP logs.")
-    )]
-    LspError {
-        component: String,
-        message: String,
-        #[source]
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
-    },
-}
-
-/// Stage of bundling at which a `BundleError` occurred.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BundleStage {
-    Parse,
-    Semantic,
-    Transform,
-}
-
-impl std::fmt::Display for BundleStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            BundleStage::Parse => f.write_str("parse"),
-            BundleStage::Semantic => f.write_str("semantic"),
-            BundleStage::Transform => f.write_str("transform"),
-        }
-    }
 }
 
 impl CliError {
@@ -296,21 +222,6 @@ impl CliError {
         }
     }
 
-    /// Create a compilation error
-    pub fn compile_error(
-        reason: String,
-        input_path: PathBuf,
-        output_path: PathBuf,
-        source: Option<impl std::error::Error + Send + Sync + 'static>,
-    ) -> Self {
-        Self::CompileError {
-            reason,
-            input_path,
-            output_path,
-            source: source.map(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
-        }
-    }
-
     /// Create a REPL error
     pub fn repl_error(
         message: String,
@@ -362,37 +273,6 @@ impl CliError {
         }
     }
 
-    /// Create a format error
-    pub fn format_error(
-        message: String,
-        source: Option<impl std::error::Error + Send + Sync + 'static>,
-    ) -> Self {
-        Self::FormatError {
-            message,
-            source: source.map(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
-        }
-    }
-
-    /// Create a task error
-    pub fn task_error(message: String, task_name: Option<String>) -> Self {
-        Self::TaskError { message, task_name }
-    }
-
-    /// Create a bundle error
-    pub fn bundle_error(
-        input_path: PathBuf,
-        stage: BundleStage,
-        message: impl Into<String>,
-        diagnostics: Vec<String>,
-    ) -> Self {
-        Self::BundleError {
-            input_path,
-            stage,
-            message: message.into(),
-            diagnostics,
-        }
-    }
-
     /// Create an upgrade error
     pub fn upgrade_error(
         operation: impl Into<String>,
@@ -405,450 +285,11 @@ impl CliError {
             source: source.map(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
         }
     }
-
-    /// Create an LSP error
-    pub fn lsp_error(
-        component: impl Into<String>,
-        message: impl Into<String>,
-        source: Option<impl std::error::Error + Send + Sync + 'static>,
-    ) -> Self {
-        Self::LspError {
-            component: component.into(),
-            message: message.into(),
-            source: source.map(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
-        }
-    }
-}
-
-impl From<Box<RuntimeError>> for CliError {
-    fn from(err: Box<RuntimeError>) -> Self {
-        (*err).into()
-    }
 }
 
 impl From<RuntimeError> for CliError {
-    fn from(err: RuntimeError) -> Self {
-        match err {
-            RuntimeError::FsError {
-                path,
-                error_message,
-                ..
-            } => CliError::FileReadError {
-                path: PathBuf::from(path),
-                source: std::io::Error::other(error_message),
-            },
-            RuntimeError::ParseError {
-                errors,
-                source_path,
-                ..
-            } => CliError::ParseError {
-                diagnostics: errors,
-                file_path: source_path.clone(),
-                source_code: NamedSource::new(source_path, String::new()),
-                error_spans: vec![],
-            },
-            RuntimeError::RuntimeError { message, .. } => CliError::RuntimeError {
-                message,
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ExtensionError {
-                extension_name,
-                message,
-                ..
-            } => CliError::RuntimeError {
-                message: format!("Extension '{}' error: {}", extension_name, message),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ResourceError {
-                rid,
-                operation,
-                message,
-                ..
-            } => CliError::RuntimeError {
-                message: format!("Resource {} error during {}: {}", rid, operation, message),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::TaskError {
-                task_id, message, ..
-            } => CliError::TaskError {
-                message: format!("Task {} error: {}", task_id, message),
-                task_name: Some(format!("task_{}", task_id)),
-            },
-            RuntimeError::NetworkError {
-                url, error_message, ..
-            } => CliError::RuntimeError {
-                message: format!("Network error for {}: {}", url, error_message),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::EncodingError {
-                format, message, ..
-            } => CliError::RuntimeError {
-                message: format!("Encoding error ({}): {}", format, message),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ConfigError { field, message, .. } => CliError::ConfigError {
-                message: format!("Field '{}': {}", field, message),
-                config_path: None,
-                source: None,
-            },
-            RuntimeError::TypeError {
-                message,
-                expected_type,
-                actual_type,
-                ..
-            } => CliError::RuntimeError {
-                message: format!(
-                    "Type error: {} (expected {}, got {})",
-                    message, expected_type, actual_type
-                ),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::MemoryError {
-                message, operation, ..
-            } => CliError::RuntimeError {
-                message: format!("Memory error during {}: {}", operation, message),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ModuleNotFound { specifier, .. } => CliError::RuntimeError {
-                message: format!("Module not found: {}", specifier),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ModuleParseError { path, message, .. } => CliError::RuntimeError {
-                message: format!("Parse error in module {}: {}", path, message),
-                file_path: Some(path),
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ModuleResolutionError { message, .. } => CliError::RuntimeError {
-                message: format!("Module resolution error: {}", message),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ModuleRuntimeError { path, message, .. } => CliError::RuntimeError {
-                message: format!("Runtime error in module {}: {}", path, message),
-                file_path: Some(path),
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::CircularImport { cycle, .. } => CliError::RuntimeError {
-                message: format!("Circular import detected: {}", cycle),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ImportNotFound { import, module, .. } => CliError::RuntimeError {
-                message: format!("Import '{}' not found in module '{}'", import, module),
-                file_path: Some(module),
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::AmbiguousExport { export, module, .. } => CliError::RuntimeError {
-                message: format!("Ambiguous export '{}' in module '{}'", export, module),
-                file_path: Some(module),
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ModuleAlreadyLoaded { specifier, .. } => CliError::RuntimeError {
-                message: format!("Module already loaded: {}", specifier),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::InvalidModuleSpecifier { specifier, .. } => CliError::RuntimeError {
-                message: format!("Invalid module specifier: {}", specifier),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ModuleIoError { message, path, .. } => CliError::RuntimeError {
-                message: format!("Module I/O error: {}", message),
-                file_path: path,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::WindowError {
-                operation, message, ..
-            } => CliError::RuntimeError {
-                message: format!("Window error during {}: {}", operation, message),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::CommandError {
-                program,
-                operation,
-                message,
-                exit_code,
-                ..
-            } => CliError::RuntimeError {
-                message: match exit_code {
-                    Some(code) => format!(
-                        "Command '{}' error during {}: {} (exit code {})",
-                        program, operation, message, code
-                    ),
-                    None => format!(
-                        "Command '{}' error during {}: {}",
-                        program, operation, message
-                    ),
-                },
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ProcessError {
-                operation,
-                message,
-                signal,
-                ..
-            } => CliError::RuntimeError {
-                message: match signal {
-                    Some(sig) => format!(
-                        "Process error during {} (signal {}): {}",
-                        operation, sig, message
-                    ),
-                    None => format!("Process error during {}: {}", operation, message),
-                },
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::TlsError {
-                operation, message, ..
-            } => CliError::RuntimeError {
-                message: format!("TLS error during {}: {}", operation, message),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::LockError {
-                lock_name,
-                operation,
-                message,
-                is_deadlock,
-                ..
-            } => CliError::RuntimeError {
-                message: if is_deadlock {
-                    format!(
-                        "Deadlock detected on lock '{}' during {}: {}",
-                        lock_name, operation, message
-                    )
-                } else {
-                    format!(
-                        "Lock '{}' error during {}: {}",
-                        lock_name, operation, message
-                    )
-                },
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::WorkerError {
-                worker_id,
-                operation,
-                message,
-                ..
-            } => CliError::RuntimeError {
-                message: match worker_id {
-                    Some(id) => format!("Worker {} error during {}: {}", id, operation, message),
-                    None => format!("Worker error during {}: {}", operation, message),
-                },
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::DatabaseError {
-                operation,
-                database_name,
-                message,
-                ..
-            } => CliError::RuntimeError {
-                message: match database_name {
-                    Some(db) => {
-                        format!("Database '{}' error during {}: {}", db, operation, message)
-                    }
-                    None => format!("Database error during {}: {}", operation, message),
-                },
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::CryptoError {
-                operation,
-                algorithm,
-                message,
-                ..
-            } => CliError::RuntimeError {
-                message: format!(
-                    "Crypto error during {} ({}): {}",
-                    operation, algorithm, message
-                ),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::UrlParseError { url, reason, .. } => CliError::RuntimeError {
-                message: format!("Failed to parse URL '{}': {}", url, reason),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::StorageError {
-                store_type,
-                operation,
-                message,
-                quota_exceeded,
-                ..
-            } => CliError::RuntimeError {
-                message: if quota_exceeded {
-                    format!(
-                        "Storage '{}' quota exceeded during {}: {}",
-                        store_type, operation, message
-                    )
-                } else {
-                    format!(
-                        "Storage '{}' error during {}: {}",
-                        store_type, operation, message
-                    )
-                },
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::FfiCallError {
-                operation,
-                library,
-                message,
-                ..
-            } => CliError::RuntimeError {
-                message: match library {
-                    Some(lib) => format!("FFI error during {} ({}): {}", operation, lib, message),
-                    None => format!("FFI error during {}: {}", operation, message),
-                },
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::HttpModuleLoadError {
-                url,
-                operation,
-                status_code,
-                message,
-                ..
-            } => CliError::RuntimeError {
-                message: match status_code {
-                    Some(code) => format!(
-                        "HTTP module load failed during {} for {} (status {}): {}",
-                        operation, url, code, message
-                    ),
-                    None => format!(
-                        "HTTP module load failed during {} for {}: {}",
-                        operation, url, message
-                    ),
-                },
-                file_path: Some(url),
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-            RuntimeError::ImportMapError {
-                field,
-                value,
-                message,
-                ..
-            } => CliError::ConfigError {
-                message: match value {
-                    Some(v) => format!(
-                        "Import map error in field '{}' (value '{}'): {}",
-                        field, v, message
-                    ),
-                    None => format!("Import map error in field '{}': {}", field, message),
-                },
-                config_path: None,
-                source: None,
-            },
-            RuntimeError::InternalError { message, .. } => CliError::RuntimeError {
-                message: format!("Internal error: {}", message),
-                file_path: None,
-                line: None,
-                column: None,
-                source_code: None,
-                error_span: None,
-            },
-        }
+    fn from(error: RuntimeError) -> Self {
+        Self::Core(Box::new(error))
     }
 }
 
@@ -884,12 +325,20 @@ impl<T> IntoCliResult<T> for andromeda_core::RuntimeResult<T> {
     }
 }
 
-/// Initialize error reporting with miette.
-///
-/// This delegates to the shared error reporting module in `andromeda_core`.
-/// Shared initialization lets independent CLI entry points use the same reporter.
 pub fn init_error_reporting() {
-    andromeda_core::init_error_reporting_default();
+    let _ = miette::set_hook(Box::new(|_| {
+        Box::new(
+            miette::MietteHandlerOpts::new()
+                .terminal_links(true)
+                .unicode(true)
+                .color(true)
+                .context_lines(5)
+                .tab_width(4)
+                .force_graphical(true)
+                .width(120)
+                .build(),
+        )
+    }));
 }
 
 /// Print a CLI error to stderr with miette formatting.

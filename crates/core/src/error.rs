@@ -4,8 +4,7 @@
 
 #![allow(unused_assignments)]
 
-use miette::{self as oxc_miette, Diagnostic, NamedSource, SourceSpan};
-use owo_colors::OwoColorize;
+use miette::{Diagnostic, NamedSource, SourceSpan};
 use oxc_diagnostics::OxcDiagnostic;
 use std::fmt;
 
@@ -1860,135 +1859,6 @@ pub type RuntimeResult<T> = Result<T, Box<RuntimeError>>;
 
 /// Result type for module operations (uses boxed error to reduce stack size)
 pub type ModuleResult<T> = Result<T, Box<RuntimeError>>;
-
-/// Error reporting utilities with full miette integration
-///
-/// This struct provides methods for printing and formatting RuntimeErrors
-/// with rich visual output using miette.
-pub struct ErrorReporter;
-
-impl ErrorReporter {
-    /// Initialize miette with enhanced reporting capabilities.
-    ///
-    /// This delegates to the shared error reporting module.
-    pub fn init() {
-        crate::error_reporting::init_error_reporting_default();
-    }
-
-    /// Print a formatted error with full miette reporting
-    pub fn print_error(error: &RuntimeError) {
-        eprintln!("{:?}", oxc_miette::Report::new(error.clone()));
-    }
-
-    /// Print multiple errors with enhanced formatting
-    pub fn print_errors(errors: &[RuntimeError]) {
-        for error in errors {
-            eprintln!("{:?}", oxc_miette::Report::new(error.clone()));
-        }
-        if errors.len() > 1 {
-            eprintln!();
-            let plural = if errors.len() == 1 { "" } else { "s" };
-            eprintln!("Found {} error{}.", errors.len(), plural);
-        }
-    }
-
-    /// Create a formatted error report as string with full context
-    #[must_use]
-    pub fn format_error(error: &RuntimeError) -> String {
-        format!("{:?}", oxc_miette::Report::new(error.clone()))
-    }
-
-    /// Create a comprehensive error report with suggestions and related information
-    #[must_use]
-    pub fn create_detailed_report(error: &RuntimeError) -> String {
-        let mut report = String::new();
-
-        report.push_str(&format!("{:?}\n", oxc_miette::Report::new(error.clone())));
-
-        match error {
-            RuntimeError::ParseError { errors, .. } => {
-                report.push_str("\nParse details:\n");
-                report.push_str(&format!("  Total errors: {}\n", errors.len()));
-                for (i, err) in errors.iter().enumerate() {
-                    report.push_str(&format!("  {}. {}\n", i + 1, err));
-                }
-            }
-            RuntimeError::RuntimeError {
-                stack_trace: Some(stack),
-                variable_context,
-                ..
-            } => {
-                if !stack.is_empty() {
-                    report.push_str("\nStack trace:\n");
-                    report.push_str(stack);
-                    report.push('\n');
-                }
-                if !variable_context.is_empty() {
-                    report.push_str("\nVariable context:\n");
-                    for (name, value) in variable_context {
-                        report.push_str(&format!(
-                            "  {} = {}\n",
-                            name.bright_white(),
-                            value.dimmed()
-                        ));
-                    }
-                }
-            }
-            RuntimeError::NetworkError {
-                status_code: Some(code),
-                request_headers,
-                ..
-            } => {
-                report.push_str("\nNetwork details:\n");
-                report.push_str(&format!("  Status code: {code}\n"));
-                if !request_headers.is_empty() {
-                    report.push_str("  Request headers:\n");
-                    for (key, value) in request_headers {
-                        report.push_str(&format!(
-                            "    {}: {}\n",
-                            key.bright_white(),
-                            value.dimmed()
-                        ));
-                    }
-                }
-            }
-            RuntimeError::MemoryError {
-                memory_stats: Some(stats),
-                heap_info: Some(heap),
-                ..
-            } => {
-                report.push_str("\nMemory information:\n");
-                report.push_str(&format!("  Memory stats: {stats}\n"));
-                report.push_str(&format!("  Heap info: {heap}\n"));
-            }
-            RuntimeError::CircularImport {
-                involved_modules, ..
-            } if !involved_modules.is_empty() => {
-                report.push_str("\nInvolved modules:\n");
-                for module in involved_modules {
-                    report.push_str(&format!("  - {}\n", module));
-                }
-            }
-            RuntimeError::ImportNotFound {
-                available_exports, ..
-            } if !available_exports.is_empty() => {
-                report.push_str("\nAvailable exports:\n");
-                for export in available_exports {
-                    report.push_str(&format!("  - {}\n", export));
-                }
-            }
-            RuntimeError::ModuleNotFound { suggestions, .. } if !suggestions.is_empty() => {
-                report.push_str("\nDid you mean:\n");
-                for suggestion in suggestions {
-                    report.push_str(&format!("  - {}\n", suggestion));
-                }
-            }
-            _ => {}
-        }
-
-        report
-    }
-}
 
 /// Trait for converting various error types to RuntimeError
 pub trait IntoRuntimeError<T> {

@@ -4,31 +4,39 @@
 
 use std::{
     any::Any,
-    borrow::BorrowMut,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     cmp::Ordering as CmpOrdering,
-    collections::{BinaryHeap, VecDeque},
+    collections::{BinaryHeap, HashMap, VecDeque},
     path::{Path, PathBuf},
     str,
-    sync::{atomic::Ordering, mpsc::Receiver},
+    sync::{Arc, mpsc::Receiver},
     time::{Duration, Instant},
 };
 
 use nova_vm::{
     ecmascript::{
         AbstractModule, Agent, AgentOptions, ExceptionType, GcAgent, GraphLoadingStateRecord,
-        HostDefined, HostHooks, InternalMethods, Job, JsResult, ModuleRequest, Object,
-        OrdinaryObject, PromiseCapability, PropertyDescriptor, PropertyKey, RealmRoot, Referrer,
+        HostDefined, HostHooks, Job, JsError, ModuleRequest, Object, OrdinaryObject, Promise,
+        PromiseRejectionTrackerOperation, PropertyKey, Realm, RealmRoot, Referrer,
         SourceTextModule, String as NovaString, Value, finish_loading_imported_module,
         parse_module, parse_script, script_evaluation,
     },
-    engine::{Bindable, GcScope, NoGcScope, Scopable},
+    engine::{Bindable, GcScope, Global, NoGcScope},
 };
 
 use crate::{
-    Extension, HostData, MacroTask, RuntimeError, RuntimeResult, exit_with_parse_errors,
-    module::ImportMap,
+    Extension, ExtensionSet, HostData, MacroTask, RuntimeError, RuntimeResult, TaskContext,
+    extension::ExtensionModuleLoader,
+    module::{ImportMap, ModuleLoader, absolute_referrer},
 };
+
+/// Whether a module specifier/path names a JSX source (`.jsx`/`.tsx`).
+/// Set per module since JSX rejects `<Type>value` casts.
+#[cfg(feature = "jsx")]
+fn is_jsx_specifier(specifier: &str) -> bool {
+    let path = specifier.split(['?', '#']).next().unwrap_or(specifier);
+    path.ends_with(".jsx") || path.ends_with(".tsx")
+}
 
 /// A job scheduled to run after a delay. Used by `enqueue_timeout_job`.
 pub(crate) struct TimedJob {
@@ -57,12 +65,24 @@ impl Ord for TimedJob {
     }
 }
 
+struct RealmModules {
+    realm: Global<Realm<'static>>,
+    modules: HashMap<String, Global<SourceTextModule<'static>>>,
+}
+
 pub struct RuntimeHostHooks<UserMacroTask> {
+    module_maps: RefCell<Vec<RealmModules>>,
     pub(crate) promise_job_queue: RefCell<VecDeque<Job>>,
     pub(crate) timeout_job_queue: RefCell<BinaryHeap<TimedJob>>,
     pub host_data: HostData<UserMacroTask>,
     pub(crate) base_path: PathBuf,
     pub(crate) import_map: Option<ImportMap>,
+    module_loader: Option<Arc<dyn ModuleLoader>>,
+    extension_modules: ExtensionModuleLoader,
+    #[cfg(feature = "jsx")]
+    pub(crate) jsx_import_source: Option<String>,
+    /// Number of rejected promises with no handler yet.
+    pub(crate) unhandled_rejection_count: Cell<i64>,
 }
 
 impl<UserMacroTask> std::fmt::Debug for RuntimeHostHooks<UserMacroTask> {
@@ -73,22 +93,25 @@ impl<UserMacroTask> std::fmt::Debug for RuntimeHostHooks<UserMacroTask> {
 
 impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
     pub fn new(host_data: HostData<UserMacroTask>) -> Self {
-        Self {
-            promise_job_queue: RefCell::default(),
-            timeout_job_queue: RefCell::new(BinaryHeap::new()),
+        Self::with_base_path(
             host_data,
-            base_path: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            import_map: None,
-        }
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        )
     }
 
     pub fn with_base_path(host_data: HostData<UserMacroTask>, base_path: PathBuf) -> Self {
         Self {
+            module_maps: RefCell::default(),
             promise_job_queue: RefCell::default(),
             timeout_job_queue: RefCell::new(BinaryHeap::new()),
             host_data,
             base_path,
             import_map: None,
+            module_loader: None,
+            extension_modules: ExtensionModuleLoader::default(),
+            #[cfg(feature = "jsx")]
+            jsx_import_source: None,
+            unhandled_rejection_count: Cell::new(0),
         }
     }
 
@@ -97,12 +120,61 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
         base_path: PathBuf,
         import_map: ImportMap,
     ) -> Self {
-        Self {
-            promise_job_queue: RefCell::default(),
-            timeout_job_queue: RefCell::new(BinaryHeap::new()),
-            host_data,
-            base_path,
-            import_map: Some(import_map),
+        let mut hooks = Self::with_base_path(host_data, base_path);
+        hooks.import_map = Some(import_map);
+        hooks
+    }
+
+    pub fn with_module_loader(mut self, loader: Arc<dyn ModuleLoader>) -> Self {
+        self.module_loader = Some(loader);
+        self
+    }
+
+    pub fn with_extensions(mut self, extensions: &ExtensionSet) -> Self {
+        self.extension_modules = extensions.module_loader.clone();
+        self
+    }
+
+    fn loader_for(&self, specifier: &str) -> Option<&dyn ModuleLoader> {
+        if self.extension_modules.module_exists(specifier) {
+            Some(&self.extension_modules)
+        } else {
+            self.module_loader.as_deref()
+        }
+    }
+
+    fn cached_module<'gc>(
+        &self,
+        agent: &mut Agent,
+        key: &str,
+        gc: NoGcScope<'gc, '_>,
+    ) -> Option<SourceTextModule<'gc>> {
+        let realm = agent.current_realm(gc);
+        let maps = self.module_maps.borrow();
+        let modules = maps.iter().find(|map| map.realm.get(agent, gc) == realm)?;
+        modules.modules.get(key).map(|module| module.get(agent, gc))
+    }
+
+    fn remember_module(
+        &self,
+        agent: &mut Agent,
+        key: String,
+        module: SourceTextModule,
+        gc: NoGcScope<'_, '_>,
+    ) {
+        let realm = agent.current_realm(gc);
+        let mut maps = self.module_maps.borrow_mut();
+        let module = Global::new(agent, module.unbind());
+        if let Some(map) = maps
+            .iter_mut()
+            .find(|map| map.realm.get(agent, gc) == realm)
+        {
+            map.modules.insert(key, module);
+        } else {
+            maps.push(RealmModules {
+                realm: Global::new(agent, realm.unbind()),
+                modules: HashMap::from([(key, module)]),
+            });
         }
     }
 
@@ -148,149 +220,12 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
     }
 
     pub fn any_pending_macro_tasks(&self) -> bool {
-        self.host_data.macro_task_count.load(Ordering::Acquire) > 0
+        self.host_data.has_pending_tasks()
     }
 
-    /// Resolve a module specifier relative to a referrer path
-    fn resolve_module_specifier(&self, specifier: &str, referrer_path: &Path) -> String {
-        // Try import map resolution first for bare specifiers
-        if let Some(import_map) = &self.import_map
-            && !specifier.starts_with("./")
-            && !specifier.starts_with("../")
-            && !specifier.starts_with("/")
-            && !specifier.contains("://")
-        {
-            // This is a bare specifier, try import map resolution
-            let base_url = referrer_path.to_string_lossy();
-            if let Some(mapped_specifier) = import_map.resolve_specifier(specifier, Some(&base_url))
-            {
-                // Use the mapped specifier for resolution
-                return mapped_specifier;
-            }
-        }
-
-        // Handle HTTP URLs directly
-        if specifier.starts_with("http://") || specifier.starts_with("https://") {
-            specifier.to_string()
-        } else {
-            // Check if referrer is a URL (HTTP/HTTPS)
-            let referrer_str = referrer_path.to_string_lossy();
-            if referrer_str.starts_with("http://") || referrer_str.starts_with("https://") {
-                // Use URL joining for URL-to-URL resolution
-                self.resolve_url_specifier(specifier, &referrer_str)
-            } else {
-                // Use file path resolution for file-to-file resolution
-                self.resolve_path_specifier(specifier, referrer_path)
-                    .to_string_lossy()
-                    .to_string()
-            }
-        }
-    }
-
-    /// Resolve a path-based specifier (internal helper)
-    fn resolve_path_specifier(&self, specifier: &str, referrer_path: &Path) -> PathBuf {
-        if specifier.starts_with("http://") || specifier.starts_with("https://") {
-            // For HTTP URLs, return the URL as a path-like string
-            // We'll handle this specially in the loading logic
-            PathBuf::from(specifier)
-        } else if specifier.starts_with("./") || specifier.starts_with("../") {
-            // Relative import
-            let referrer_dir = referrer_path.parent().unwrap_or(&self.base_path);
-            referrer_dir.join(specifier)
-        } else if specifier.starts_with("/") {
-            // Absolute import
-            PathBuf::from(specifier)
-        } else {
-            // Relative to base path or bare specifier
-            self.base_path.join(specifier)
-        }
-    }
-
-    /// Resolve a URL-based specifier (internal helper for URL-to-URL resolution)
-    fn resolve_url_specifier(&self, specifier: &str, referrer_url: &str) -> String {
-        if specifier.starts_with("http://") || specifier.starts_with("https://") {
-            // Already a full URL
-            specifier.to_string()
-        } else {
-            // Use URL joining for relative imports
-            match url::Url::parse(referrer_url) {
-                Ok(base_url) => {
-                    match base_url.join(specifier) {
-                        Ok(resolved_url) => resolved_url.to_string(),
-                        Err(_) => {
-                            // If URL joining fails, fall back to simple concatenation
-                            // This shouldn't happen with valid URLs, but provides a fallback
-                            if let Some(stripped) = specifier.strip_prefix("./") {
-                                format!("{}/{}", referrer_url.trim_end_matches('/'), stripped)
-                            } else if let Some(stripped) = specifier.strip_prefix("../") {
-                                // Simple fallback for parent directory navigation
-                                let mut base = referrer_url.trim_end_matches('/');
-                                if let Some(last_slash) = base.rfind('/') {
-                                    base = &base[..last_slash];
-                                }
-                                format!("{base}/{stripped}")
-                            } else {
-                                format!("{}/{}", referrer_url.trim_end_matches('/'), specifier)
-                            }
-                        }
-                    }
-                }
-                Err(_) => {
-                    // If base URL parsing fails, use simple string concatenation as fallback
-                    if let Some(stripped) = specifier.strip_prefix("./") {
-                        format!("{}/{}", referrer_url.trim_end_matches('/'), stripped)
-                    } else if let Some(stripped) = specifier.strip_prefix("../") {
-                        // Simple fallback for parent directory navigation
-                        let mut base = referrer_url.trim_end_matches('/');
-                        if let Some(last_slash) = base.rfind('/') {
-                            base = &base[..last_slash];
-                        }
-                        format!("{base}/{stripped}")
-                    } else {
-                        format!("{}/{}", referrer_url.trim_end_matches('/'), specifier)
-                    }
-                }
-            }
-        }
-    }
-
-    /// Resolve module file with proper extension handling
-    fn resolve_extensions(&self, path: PathBuf) -> Option<PathBuf> {
-        let path_str = path.to_string_lossy();
-
-        // HTTP URLs do not need filesystem extension resolution.
-        if path_str.starts_with("http://") || path_str.starts_with("https://") {
-            return Some(path);
-        }
-
-        // First try the path as-is
-        if path.exists() {
-            return Some(path);
-        }
-
-        // Get the base path without extension for trying alternatives
-        let path_stem = path.with_extension("");
-
-        // Try different extensions in order of preference
-        for ext in &["ts", "js", "mjs", "json"] {
-            let candidate = path_stem.with_extension(ext);
-            if candidate.exists() {
-                return Some(candidate);
-            }
-        }
-
-        // If the original import had an extension but we didn't find it,
-        // try the path without extension (for cases like './math' -> './math.ts')
-        if path.extension().is_none() {
-            for ext in &["ts", "js", "mjs", "json"] {
-                let candidate = path.with_extension(ext);
-                if candidate.exists() {
-                    return Some(candidate);
-                }
-            }
-        }
-
-        None
+    /// Whether promise jobs left a rejection without a handler.
+    pub fn has_unhandled_rejections(&self) -> bool {
+        self.unhandled_rejection_count.get() > 0
     }
 }
 
@@ -318,7 +253,20 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
     }
 
     fn get_host_data(&self) -> &dyn Any {
-        &self.host_data
+        &self.host_data.extension_data
+    }
+
+    fn promise_rejection_tracker(
+        &self,
+        _promise: Promise,
+        operation: PromiseRejectionTrackerOperation,
+    ) {
+        let delta = match operation {
+            PromiseRejectionTrackerOperation::Reject => 1,
+            PromiseRejectionTrackerOperation::Handle => -1,
+        };
+        self.unhandled_rejection_count
+            .set(self.unhandled_rejection_count.get() + delta);
     }
 
     fn load_imported_module<'gc>(
@@ -345,130 +293,82 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
             } else if let Some(string_val) = host_defined.downcast_ref::<String>() {
                 string_val.clone()
             } else {
-                // Fallback to default base path
-                self.base_path.to_string_lossy().to_string()
+                self.base_path
+                    .join("script.js")
+                    .to_string_lossy()
+                    .into_owned()
             }
         } else {
-            // Use runtime's base_path as fallback
-            self.base_path.to_string_lossy().to_string()
+            self.base_path
+                .join("script.js")
+                .to_string_lossy()
+                .into_owned()
         };
 
-        // Resolve the module specifier using the proper referrer
-        let resolved_specifier =
-            if referrer_str.starts_with("http://") || referrer_str.starts_with("https://") {
-                // Referrer is a URL, use URL-based resolution
-                self.resolve_url_specifier(&specifier_str, &referrer_str)
-            } else {
-                // Referrer is a file path, use file-based resolution
-                let referrer_path = PathBuf::from(&referrer_str);
-                self.resolve_module_specifier(&specifier_str, &referrer_path)
-            };
-
-        // For HTTP URLs, skip extension resolution; for file paths, try to resolve extensions
-        let final_specifier = if resolved_specifier.starts_with("http://")
-            || resolved_specifier.starts_with("https://")
-        {
-            resolved_specifier
-        } else {
-            let path_buf = PathBuf::from(&resolved_specifier);
-            match self.resolve_extensions(path_buf) {
-                Some(path) => path.to_string_lossy().to_string(),
-                None => {
-                    // Module not found error
-                    let error = agent.throw_exception(
-                        ExceptionType::TypeError,
-                        format!("Module not found: {resolved_specifier}"),
-                        gc,
-                    );
-                    finish_loading_imported_module(
-                        agent,
-                        referrer,
-                        module_request,
-                        payload,
-                        Err(error),
-                        gc,
-                    );
-                    return;
-                }
+        let base = absolute_referrer(Path::new(&referrer_str));
+        let mapped = self
+            .import_map
+            .as_ref()
+            .filter(|_| !self.extension_modules.module_exists(&specifier_str))
+            .and_then(|map| map.map_specifier(&specifier_str, &base));
+        let target = mapped.as_deref().unwrap_or(&specifier_str);
+        let resolved = self.loader_for(target).map_or_else(
+            || Err(RuntimeError::module_not_found(target).boxed()),
+            |loader| loader.resolve_specifier(target, mapped.is_none().then_some(base.as_str())),
+        );
+        let final_specifier = match resolved {
+            Ok(specifier) => specifier,
+            Err(error) => {
+                let error = agent.throw_exception(ExceptionType::TypeError, error.to_string(), gc);
+                finish_loading_imported_module(
+                    agent,
+                    referrer,
+                    module_request,
+                    payload,
+                    Err(error),
+                    gc,
+                );
+                return;
             }
         };
 
-        // Check if this is a JSON module
-        let is_json = final_specifier.ends_with(".json");
+        // Already loaded: hand back the same record. The borrow must end before
+        // finish_loading_imported_module recurses into further loads.
+        if let Some(module) = self.cached_module(agent, &final_specifier, gc) {
+            finish_loading_imported_module(
+                agent,
+                referrer,
+                module_request,
+                payload,
+                Ok(AbstractModule::from(module)),
+                gc,
+            );
+            return;
+        }
 
-        let source_text = if final_specifier.starts_with("http://")
-            || final_specifier.starts_with("https://")
-        {
-            match ureq::get(&final_specifier).call() {
-                Ok(mut response) => match response.body_mut().read_to_string() {
-                    Ok(content) => content,
-                    Err(error) => {
-                        let rt_err = crate::error::RuntimeError::http_module_load_error(
-                            final_specifier.clone(),
-                            "read_body",
-                            error.to_string(),
-                        );
-                        let error =
-                            agent.throw_exception(ExceptionType::TypeError, rt_err.to_string(), gc);
-                        finish_loading_imported_module(
-                            agent,
-                            referrer,
-                            module_request,
-                            payload,
-                            Err(error),
-                            gc,
-                        );
-                        return;
-                    }
-                },
-                Err(error) => {
-                    let rt_err = crate::error::RuntimeError::http_module_load_error(
-                        final_specifier.clone(),
-                        "fetch",
-                        error.to_string(),
-                    );
-                    let error =
-                        agent.throw_exception(ExceptionType::TypeError, rt_err.to_string(), gc);
-                    finish_loading_imported_module(
-                        agent,
-                        referrer,
-                        module_request,
-                        payload,
-                        Err(error),
-                        gc,
-                    );
-                    return;
-                }
-            }
-        } else {
-            let file_path = PathBuf::from(&final_specifier);
-            match std::fs::read_to_string(&file_path) {
-                Ok(content) => content,
-                Err(error) => {
-                    let error = agent.throw_exception(
-                        ExceptionType::TypeError,
-                        format!("Failed to read module {}: {}", file_path.display(), error),
-                        gc,
-                    );
-                    finish_loading_imported_module(
-                        agent,
-                        referrer,
-                        module_request,
-                        payload,
-                        Err(error),
-                        gc,
-                    );
-                    return;
-                }
+        let source = self.loader_for(&final_specifier).map_or_else(
+            || Err(RuntimeError::module_not_found(&final_specifier).boxed()),
+            |loader| loader.load_module(&final_specifier),
+        );
+        let source = match source {
+            Ok(source) => source,
+            Err(error) => {
+                let error = agent.throw_exception(ExceptionType::TypeError, error.to_string(), gc);
+                finish_loading_imported_module(
+                    agent,
+                    referrer,
+                    module_request,
+                    payload,
+                    Err(error),
+                    gc,
+                );
+                return;
             }
         };
-
-        // Handle JSON modules specially
-        let final_source = if is_json {
-            // For JSON modules, wrap the JSON in a JavaScript module that exports it as default
-            format!("export default {source_text};")
+        let final_source = if final_specifier.ends_with(".json") {
+            format!("export default {source};")
         } else {
-            source_text
+            source
         };
 
         // Convert to Nova string
@@ -479,8 +379,23 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
 
         // Parse the module with proper host_defined containing the resolved specifier
         let module_host_defined = Some(std::rc::Rc::new(final_specifier.clone()) as HostDefined);
-        match parse_module(agent, source_string, realm, module_host_defined, gc) {
+        match parse_module(
+            agent,
+            source_string,
+            realm,
+            module_host_defined,
+            #[cfg(feature = "jsx")]
+            self.jsx_import_source
+                .as_deref()
+                .filter(|_| is_jsx_specifier(&final_specifier)),
+            #[cfg(not(feature = "jsx"))]
+            None,
+            gc,
+        ) {
             Ok(module) => {
+                // Recorded before finishing the load, so an import cycle
+                // back to this module finds it rather than parsing it again.
+                self.remember_module(agent, final_specifier, module, gc);
                 let abstract_module = AbstractModule::from(module);
                 finish_loading_imported_module(
                     agent,
@@ -520,47 +435,38 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
 
         // Get the module specifier from the module's host_defined data
         // Convert SourceTextModule to Referrer to access host_defined
+        let path_to_file_url = |path: &std::path::Path| -> String {
+            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if let Ok(url) = url::Url::from_file_path(&canonical) {
+                return url.to_string();
+            }
+            format!("file://{}", canonical.to_string_lossy())
+        };
         let referrer = Referrer::from(module_record);
         let module_url = if let Some(host_defined) = referrer.host_defined(agent) {
             // Try to get the module specifier from host_defined
             if let Some(specifier_rc) = host_defined.downcast_ref::<std::rc::Rc<String>>() {
                 let specifier = specifier_rc.as_str();
-                if specifier.starts_with("http://") || specifier.starts_with("https://") {
+                if !Path::new(specifier).is_absolute() && url::Url::parse(specifier).is_ok() {
                     specifier.to_string()
                 } else {
-                    format!(
-                        "file://{}",
-                        std::fs::canonicalize(specifier)
-                            .unwrap_or_else(|_| std::path::PathBuf::from(specifier))
-                            .to_string_lossy()
-                    )
+                    path_to_file_url(std::path::Path::new(specifier))
                 }
             } else if let Some(specifier_string) = host_defined.downcast_ref::<String>() {
-                if specifier_string.starts_with("http://")
-                    || specifier_string.starts_with("https://")
+                if !Path::new(specifier_string).is_absolute()
+                    && url::Url::parse(specifier_string).is_ok()
                 {
                     specifier_string.clone()
                 } else {
-                    format!(
-                        "file://{}",
-                        std::fs::canonicalize(specifier_string)
-                            .unwrap_or_else(|_| std::path::PathBuf::from(specifier_string))
-                            .to_string_lossy()
-                    )
+                    path_to_file_url(std::path::Path::new(specifier_string))
                 }
             } else {
                 // Fallback to base_path
-                format!(
-                    "file://{}",
-                    self.base_path.join("script.js").to_string_lossy()
-                )
+                path_to_file_url(&self.base_path.join("script.js"))
             }
         } else {
             // Fallback to base_path
-            format!(
-                "file://{}",
-                self.base_path.join("script.js").to_string_lossy()
-            )
+            path_to_file_url(&self.base_path.join("script.js"))
         };
 
         let url_value = Value::from_string(agent, module_url, gc);
@@ -588,21 +494,14 @@ pub type EventLoopHandler<UserMacroTask> = fn(
 );
 
 pub enum RuntimeFile {
-    Embedded {
-        path: String,
-        content: &'static [u8],
-    },
-    Local {
-        path: String,
-    },
+    Source { path: String, content: String },
+    Local { path: String },
 }
 
 impl RuntimeFile {
     fn read(&self) -> RuntimeResult<String> {
         match self {
-            RuntimeFile::Embedded { path: _, content } => {
-                Ok(String::from_utf8_lossy(content).into_owned())
-            }
+            RuntimeFile::Source { content, .. } => Ok(content.clone()),
             RuntimeFile::Local { path } => std::fs::read_to_string(path)
                 .map_err(|e| Box::new(RuntimeError::fs_error(e, "read", path))),
         }
@@ -610,14 +509,23 @@ impl RuntimeFile {
 
     fn get_path(&self) -> &str {
         match self {
-            RuntimeFile::Embedded { path, content: _ } => path,
+            RuntimeFile::Source { path, .. } => path,
             RuntimeFile::Local { path } => path,
+        }
+    }
+
+    fn module_key(&self) -> String {
+        match self {
+            Self::Source { path, .. } => path.clone(),
+            Self::Local { path } => std::fs::canonicalize(path)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| path.clone()),
         }
     }
 
     fn validate(&self) -> RuntimeResult<()> {
         match self {
-            RuntimeFile::Embedded { .. } => Ok(()),
+            RuntimeFile::Source { .. } => Ok(()),
             RuntimeFile::Local { path } => {
                 let path_obj = std::path::Path::new(path);
                 if !path_obj.exists() {
@@ -670,9 +578,13 @@ pub struct RuntimeConfig<UserMacroTask: 'static> {
     pub macro_task_rx: Receiver<MacroTask<UserMacroTask>>,
     /// Import map for module resolution
     pub import_map: Option<ImportMap>,
+    /// Host-selected resolver and source loader for imports.
+    pub module_loader: Option<Arc<dyn ModuleLoader>>,
     /// Optional per-iteration hook invoked inside the main run loop. See
     /// [`PreTickHook`] for semantics and threading constraints.
     pub pre_tick_hook: Option<PreTickHook<UserMacroTask>>,
+    /// Module prefix for automatic JSX imports when the parser supports JSX.
+    pub jsx_import_source: Option<String>,
 }
 
 pub struct Runtime<UserMacroTask: 'static> {
@@ -684,11 +596,12 @@ pub struct Runtime<UserMacroTask: 'static> {
 
 #[hotpath::measure_all]
 impl<UserMacroTask> Runtime<UserMacroTask> {
-    /// Create a new [Runtime] given a [RuntimeConfig]. Use [Runtime::run] to run it.
-    pub fn new(
+    /// Validate the selected extensions and create a runtime.
+    pub fn try_new(
         mut config: RuntimeConfig<UserMacroTask>,
         host_data: HostData<UserMacroTask>,
-    ) -> Self {
+    ) -> RuntimeResult<Self> {
+        let mut extensions = ExtensionSet::resolve(std::mem::take(&mut config.extensions))?;
         // Determine base path from the first file
         let base_path = config
             .files
@@ -702,11 +615,14 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             })
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-        let host_hooks = if let Some(import_map) = config.import_map.clone() {
-            RuntimeHostHooks::with_import_map(host_data, base_path, import_map)
-        } else {
-            RuntimeHostHooks::with_base_path(host_data, base_path)
-        };
+        let mut host_hooks =
+            RuntimeHostHooks::with_base_path(host_data, base_path).with_extensions(&extensions);
+        host_hooks.import_map = config.import_map.take();
+        host_hooks.module_loader = config.module_loader.take();
+        #[cfg(feature = "jsx")]
+        {
+            host_hooks.jsx_import_source = config.jsx_import_source.clone();
+        }
 
         let host_hooks: &RuntimeHostHooks<UserMacroTask> = &*Box::leak(Box::new(host_hooks));
         let mut agent = GcAgent::new(
@@ -722,145 +638,124 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
         let create_global_this_value: Option<
             for<'a> fn(&mut Agent, GcScope<'a, '_>) -> Object<'a>,
         > = None;
+        let mut installation = Ok(());
         let realm_root = agent.create_realm(
             create_global_object,
             create_global_this_value,
             Some(
-                |agent: &mut Agent, global_object: Object<'_>, mut gc: GcScope<'_, '_>| {
-                    let andromeda_obj = OrdinaryObject::create_empty_object(agent, gc.nogc())
-                        .scope(agent, gc.nogc());
-                    let property_key =
-                        PropertyKey::from_static_str(agent, "__andromeda__", gc.nogc());
-                    global_object
-                        .internal_define_own_property(
-                            agent,
-                            property_key.unbind(),
-                            PropertyDescriptor {
-                                value: Some(andromeda_obj.get(agent).into()),
-                                writable: Some(true),
-                                enumerable: Some(false),
-                                configurable: Some(true),
-                                ..Default::default()
-                            },
-                            gc.reborrow(),
-                        )
-                        .unwrap();
-
-                    for extension in &mut config.extensions {
-                        extension.load::<UserMacroTask>(
-                            agent,
-                            global_object,
-                            andromeda_obj.get(agent).into(),
-                            gc.borrow_mut(),
-                        );
-                    }
+                |agent: &mut Agent, global_object: Object<'_>, gc: GcScope<'_, '_>| {
+                    installation = extensions.install(agent, global_object, gc);
                 },
             ),
         );
+        installation?;
 
-        Self {
+        config.extensions = extensions.into_extensions();
+        Ok(Self {
             config,
             agent,
             realm_root,
             host_hooks,
+        })
+    }
+
+    /// Run the configured scripts and return failures without terminating the host.
+    pub fn run(mut self) -> RuntimeOutput {
+        let result = self.run_scripts();
+        RuntimeOutput {
+            agent: self.agent,
+            realm_root: self.realm_root,
+            result,
+            diagnostics: self.host_hooks.host_data.take_diagnostics(),
         }
     }
 
-    /// Run the Runtime with the specified configuration.
-    pub fn run(mut self) -> RuntimeOutput {
-        // Load the builtins js sources
+    fn run_scripts(&mut self) -> Result<Value<'static>, RuntimeFailure> {
         self.agent.run_in_realm(&self.realm_root, |agent, mut gc| {
             for builtin in &self.config.builtins {
                 let realm = agent.current_realm(gc.nogc());
                 let source_text = NovaString::from_str(agent, builtin, gc.nogc());
-                let script = match parse_script(
+                let script = parse_script(
                     agent,
                     source_text,
                     realm,
                     !self.config.no_strict,
                     None,
                     gc.nogc(),
-                ) {
-                    Ok(script) => script,
-                    Err(diagnostics) => exit_with_parse_errors(diagnostics, "<runtime>", builtin),
-                };
-                let eval_result = script_evaluation(agent, script.unbind(), gc.reborrow()).unbind();
-                match eval_result {
-                    Ok(_) => (),
-                    Err(e) => {
-                        let error_value = e.value();
-                        let message = error_value
-                            .string_repr(agent, gc.reborrow())
-                            .as_str(agent)
-                            .unwrap_or("<non-string error>")
-                            .to_string();
-                        println!("Error in runtime: {message}");
-                    }
-                }
+                )
+                .map_err(|diagnostics| {
+                    RuntimeError::parse_error(diagnostics, "<runtime>", *builtin).boxed()
+                })?;
+                script_evaluation(agent, script.unbind(), gc.reborrow())
+                    .unbind()
+                    .map_err(RuntimeFailure::JavaScript)?;
             }
-        });
-        let mut result = JsResult::Ok(Value::Null);
+            Ok::<_, RuntimeFailure>(())
+        })?;
 
-        // Validate all files before execution
         for file in &self.config.files {
-            if let Err(error) = file.validate() {
-                eprintln!("File validation error for {}: {}", file.get_path(), error);
-                std::process::exit(1);
-            }
+            file.validate()?;
         }
 
-        // Fetch the runtime mod.ts file using a macro and add it to the paths
+        let mut entry_promises: Vec<Global<Value<'static>>> = Vec::new();
         for file in &self.config.files {
-            let file_content = match file.read() {
-                Ok(content) => content,
-                Err(error) => {
-                    eprintln!("Failed to read file {}: {}", file.get_path(), error);
-                    std::process::exit(1);
-                }
-            };
-
+            let file_content = file.read()?;
             if file_content.trim().is_empty() {
-                eprintln!("Warning: File {} is empty", file.get_path());
                 continue;
             }
-            result = self.agent.run_in_realm(&self.realm_root, |agent, mut gc| {
-                let source_text = NovaString::from_string(agent, file_content, gc.nogc());
+            let module_key = file.module_key();
+            self.agent.run_in_realm(&self.realm_root, |agent, mut gc| {
+                let source_text = NovaString::from_str(agent, &file_content, gc.nogc());
                 let realm = agent.current_realm(gc.nogc());
-
-                let module = match parse_module(
+                let module = parse_module(
                     agent,
                     source_text,
                     realm,
-                    Some(std::rc::Rc::new(file.get_path().to_string()) as HostDefined),
+                    Some(std::rc::Rc::new(module_key.clone()) as HostDefined),
+                    #[cfg(feature = "jsx")]
+                    is_jsx_specifier(file.get_path())
+                        .then_some(self.host_hooks.jsx_import_source.as_deref())
+                        .flatten(),
+                    #[cfg(not(feature = "jsx"))]
+                    None,
                     gc.nogc(),
-                ) {
-                    Ok(module) => module,
-                    Err(errors) => exit_with_parse_errors(
-                        errors,
-                        file.get_path(),
-                        source_text
-                            .as_str(agent)
-                            .expect("String is not valid UTF-8"),
-                    ),
-                };
+                )
+                .map_err(|errors| {
+                    RuntimeError::parse_error(errors, file.get_path(), file_content).boxed()
+                })?;
 
-                agent
-                    .run_module(module.unbind(), None, gc.reborrow())
+                self.host_hooks
+                    .remember_module(agent, module_key, module, gc.nogc());
+                let evaluation = agent
+                    .run_module_keeping_promise(module.unbind(), None, gc.reborrow())
                     .unbind()
-                    .map(|_| Value::Null)
-            });
+                    .map_err(RuntimeFailure::JavaScript)?;
+                if let Value::Promise(promise) = evaluation {
+                    entry_promises.push(Global::new(agent, Value::Promise(promise)));
+                }
+                Ok::<_, RuntimeFailure>(())
+            })?;
         }
 
         loop {
-            // Drain any timeout jobs whose deadlines have passed
             self.host_hooks.drain_ready_timeout_jobs();
 
             while let Some(job) = self.host_hooks.pop_promise_job() {
-                result = self.agent.run_in_realm(&self.realm_root, |agent, mut gc| {
-                    job.run(agent, gc.reborrow()).unbind().map(|_| Value::Null)
-                });
-                // Running a job may have caused timeout deadlines to pass
+                self.agent
+                    .run_in_realm(&self.realm_root, |agent, mut gc| {
+                        job.run(agent, gc.reborrow()).unbind().map(|_| ())
+                    })
+                    .map_err(RuntimeFailure::JavaScript)?;
                 self.host_hooks.drain_ready_timeout_jobs();
+            }
+
+            if let Some(error) = self.entry_rejection(&entry_promises) {
+                return Err(RuntimeFailure::JavaScript(error));
+            }
+            if self.host_hooks.has_unhandled_rejections() {
+                return Err(RuntimeError::runtime_error("Unhandled promise rejection")
+                    .boxed()
+                    .into());
             }
 
             // Pump any extension-owned event loop (e.g. winit) before we
@@ -905,29 +800,36 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             }
         }
 
-        RuntimeOutput {
-            agent: self.agent,
-            realm_root: self.realm_root,
-            result,
+        Ok(Value::Null)
+    }
+
+    /// The error an entry module's evaluation rejected with, if any has.
+    fn entry_rejection(&mut self, promises: &[Global<Value<'static>>]) -> Option<JsError<'static>> {
+        if promises.is_empty() {
+            return None;
         }
+        self.agent.run_in_realm(&self.realm_root, |agent, gc| {
+            promises
+                .iter()
+                .find_map(|promise| match promise.get(agent, gc.nogc()) {
+                    Value::Promise(promise) => match promise.try_get_result(agent, gc.nogc()) {
+                        Some(Err(error)) => Some(error.unbind()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+        })
     }
 
     /// Dispatch a single macro task that was already received from the channel.
     pub fn dispatch_macro_task(&mut self, task: MacroTask<UserMacroTask>) {
         match task {
-            MacroTask::ResolvePromise(root_value) => {
-                self.agent.run_in_realm(&self.realm_root, |agent, gc| {
-                    let value = root_value.take(agent);
-                    if let Value::Promise(promise) = value {
-                        let promise_capability = PromiseCapability::from_promise(promise, false);
-                        promise_capability.resolve(agent, Value::Undefined, gc);
-                    } else {
-                        eprintln!(
-                            "Warning: attempted to resolve a non-promise value in macro task, ignoring"
-                        );
-                    }
-                });
-            }
+            MacroTask::Extension(task) => task.run(TaskContext {
+                agent: &mut self.agent,
+                realm_root: &self.realm_root,
+                storage: &self.host_hooks.host_data.storage,
+                host_data: &self.host_hooks.host_data.extension_data,
+            }),
             // Let the user runtime handle its macro tasks
             MacroTask::User(e) => {
                 (self.config.eventloop_handler)(
@@ -941,9 +843,25 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
     }
 
     /// Block waiting for the next macro task, then dispatch it.
+    /// Waits in slices since a fire-and-forget task may never send a message.
     pub fn handle_macro_task(&mut self) {
-        if let Ok(task) = self.config.macro_task_rx.recv() {
-            self.dispatch_macro_task(task);
+        loop {
+            match self
+                .config
+                .macro_task_rx
+                .recv_timeout(Duration::from_millis(50))
+            {
+                Ok(task) => {
+                    self.dispatch_macro_task(task);
+                    return;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if !self.host_hooks.any_pending_macro_tasks() {
+                        return;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            }
         }
     }
 
@@ -959,8 +877,21 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
     }
 }
 
+#[derive(Debug)]
+pub enum RuntimeFailure {
+    Diagnostic(Box<RuntimeError>),
+    JavaScript(JsError<'static>),
+}
+
+impl From<Box<RuntimeError>> for RuntimeFailure {
+    fn from(error: Box<RuntimeError>) -> Self {
+        Self::Diagnostic(error)
+    }
+}
+
 pub struct RuntimeOutput {
     pub agent: GcAgent,
     pub realm_root: RealmRoot,
-    pub result: JsResult<'static, Value<'static>>,
+    pub result: Result<Value<'static>, RuntimeFailure>,
+    pub diagnostics: Vec<RuntimeError>,
 }

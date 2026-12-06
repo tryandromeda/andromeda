@@ -1,7 +1,9 @@
 // This example demonstrates how to use the `parallel` option to run multiple workers in parallel.
+import { serve } from "andromeda:http";
+
 const workerName = (globalThis as any).name || "main";
 
-Andromeda.serve(
+serve(
   (_req: Request) => {
     return new Response(
       JSON.stringify({ handledBy: workerName }) + "\n",

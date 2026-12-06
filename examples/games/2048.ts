@@ -1,3 +1,5 @@
+import { Window, createWindow } from "andromeda:window";
+
 const SIZE = 4;
 const CELL = 110;
 const GAP = 12;
@@ -170,7 +172,7 @@ function initialState(best: number): GameState {
   };
 }
 
-const win = Andromeda.createWindow({
+const win = createWindow({
   title: "Andromeda 2048",
   width: WIDTH,
   height: HEIGHT,
@@ -334,7 +336,7 @@ function render() {
 
 let frameCount = 0;
 const fpsStart = Date.now();
-await Andromeda.Window.mainloop(() => {
+await Window.mainloop(() => {
   frameCount++;
   render();
   win.presentCanvas(canvas);

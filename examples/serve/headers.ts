@@ -1,9 +1,11 @@
 // Headers example
 // Reading request headers and setting response headers
 
-console.log("🚀 Starting headers server...\n");
+import { serve } from "andromeda:http";
 
-Andromeda.serve((req) => {
+console.log("Starting headers server...\n");
+
+serve((req) => {
   const url = new URL(req.url);
   const path = url.pathname;
 
@@ -62,6 +64,6 @@ Andromeda.serve((req) => {
   );
 });
 
-console.log("✅ Server running on http://127.0.0.1:8080/");
+console.log("Server running on http://127.0.0.1:8080/");
 console.log("  Try: curl http://127.0.0.1:8080/headers");
 console.log("  Try: curl -v http://127.0.0.1:8080/cors");

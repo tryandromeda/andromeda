@@ -1,0 +1,21 @@
+[package]
+name = "andromeda-ext-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+hotpath = ["hotpath/hotpath"]
+
+[dependencies]
+andromeda-core.workspace = true
+nova_vm = { workspace = true, features = ["typescript"] }
+aes.workspace = true
+base64-simd.workspace = true
+hotpath.workspace = true
+p256.workspace = true
+rand.workspace = true
+ring.workspace = true
+serde_json.workspace = true
+x25519-dalek.workspace = true

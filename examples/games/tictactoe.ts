@@ -1,3 +1,5 @@
+import { Window, createWindow } from "andromeda:window";
+
 const WIDTH = 440;
 const HEIGHT = 560;
 const PADDING = 14;
@@ -137,7 +139,7 @@ function initialState(stats: Stats): GameState {
   };
 }
 
-const win = Andromeda.createWindow({
+const win = createWindow({
   title: "Andromeda Tic-Tac-Toe",
   width: WIDTH,
   height: HEIGHT,
@@ -432,7 +434,7 @@ function render() {
   drawFooter();
 }
 
-await Andromeda.Window.mainloop(() => {
+await Window.mainloop(() => {
   update();
   render();
   win.presentCanvas(canvas);

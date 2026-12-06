@@ -1,4 +1,6 @@
 // deno-lint-ignore-file no-explicit-any
+import { Window, createWindow } from "andromeda:window";
+
 const WIDTH = 600;
 const HEIGHT = 150;
 const FPS = 60;
@@ -330,7 +332,7 @@ function fresh(highScore: number): State {
   };
 }
 
-const win = Andromeda.createWindow({
+const win = createWindow({
   title: "Press space to start",
   width: WIDTH * 2,
   height: HEIGHT * 2,
@@ -839,7 +841,7 @@ function render() {
   if (state.phase === "crashed") drawGameOver();
 }
 
-await Andromeda.Window.mainloop(() => {
+await Window.mainloop(() => {
   update();
   render();
   win.presentCanvas(canvas);
