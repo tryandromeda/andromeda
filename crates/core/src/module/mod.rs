@@ -580,7 +580,7 @@ impl ImportMap {
                 return value.to_string();
             }
             let joined = crate::embedded::normalize_path(&base_dir.join(value));
-            let mut out = joined.to_string_lossy().to_string();
+            let mut out = Self::normalize_match_key(&joined.to_string_lossy());
             if value.ends_with('/') && !out.ends_with('/') {
                 out.push('/');
             }
