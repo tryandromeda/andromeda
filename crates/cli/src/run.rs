@@ -4,11 +4,10 @@
 
 use crate::config::{AndromedaConfig, ConfigManager};
 use crate::error::{CliResult, read_file_with_context};
+use crate::loader::demo_module_loader;
+use crate::profile;
 use andromeda_core::{
-    ErrorReporter, HostData, ImportMap, Runtime, RuntimeConfig, RuntimeError, RuntimeFile,
-};
-use andromeda_runtime::{
-    recommended_builtins, recommended_eventloop_handler, recommended_extensions,
+    HostData, ImportMap, Runtime, RuntimeConfig, RuntimeError, RuntimeFailure, RuntimeFile,
 };
 
 /// Run a single Andromeda file
@@ -18,29 +17,45 @@ use andromeda_runtime::{
 #[allow(clippy::result_large_err)]
 #[hotpath::measure]
 pub fn run(verbose: bool, no_strict: bool, files: Vec<RuntimeFile>) -> CliResult<()> {
-    run_with_config(verbose, no_strict, files, None)
+    run_with_reload(verbose, no_strict, files, false, vec![])
 }
 
 #[allow(clippy::result_large_err)]
 #[hotpath::measure]
-pub fn run_with_config(
+pub fn run_with_reload(
     verbose: bool,
     no_strict: bool,
     files: Vec<RuntimeFile>,
-    config_override: Option<AndromedaConfig>,
+    reload: bool,
+    args: Vec<String>,
 ) -> CliResult<()> {
-    // Load configuration
-    let config = config_override.unwrap_or_else(|| {
-        // Try to load config from the directory of the first file, or current directory
-        let start_dir = files.first().and_then(|file| {
-            if let RuntimeFile::Local { path } = file {
-                std::path::Path::new(path).parent()
-            } else {
-                None
-            }
-        });
-        ConfigManager::load_or_default(start_dir)
+    // Load the nearest config at or above the first file's folder.
+    // Import map paths are relative to the config file.
+    let start_dir = files.first().and_then(|file| {
+        if let RuntimeFile::Local { path } = file {
+            std::path::Path::new(path).parent()
+        } else {
+            None
+        }
     });
+    let found_config = ConfigManager::find_config_file(start_dir).map(|(path, _)| path);
+    let config_dir: std::path::PathBuf = found_config
+        .as_ref()
+        .and_then(|path| path.parent().map(|dir| dir.to_path_buf()))
+        .or_else(|| {
+            start_dir
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map(|dir| dir.to_path_buf())
+        })
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
+    let config = match &found_config {
+        Some(path) => ConfigManager::load_config(path).unwrap_or_else(|err| {
+            eprintln!("Config file error: {err}");
+            eprintln!("   Using default configuration");
+            AndromedaConfig::default()
+        }),
+        None => AndromedaConfig::default(),
+    };
 
     // Apply CLI overrides to config
     let effective_verbose = verbose || config.runtime.verbose;
@@ -59,14 +74,7 @@ pub fn run_with_config(
     let filtered_files = apply_file_filters(files, &config)?;
 
     // Build import map from config
-    let start_dir = filtered_files.first().and_then(|file| {
-        if let RuntimeFile::Local { path } = file {
-            std::path::Path::new(path).parent()
-        } else {
-            None
-        }
-    });
-    let import_map = build_import_map(&config, start_dir)?;
+    let import_map = build_import_map(&config, &config_dir)?;
 
     // Pre-validate all local files exist before starting the runtime
     for file in &filtered_files {
@@ -96,22 +104,27 @@ pub fn run_with_config(
         }
     });
 
-    let runtime = Runtime::new(
+    let runtime = Runtime::try_new(
         RuntimeConfig {
             no_strict: effective_no_strict,
             files: filtered_files,
             verbose: effective_verbose,
-            extensions: recommended_extensions(),
-            builtins: recommended_builtins(),
-            eventloop_handler: recommended_eventloop_handler,
+            extensions: profile::extensions(args, reload),
+            builtins: vec![],
+            eventloop_handler: |(), _, _, _| {},
             macro_task_rx,
             import_map,
-            pre_tick_hook: andromeda_runtime::recommended_pre_tick_hook(),
+            module_loader: Some(demo_module_loader(reload)),
+            pre_tick_hook: profile::pre_tick_hook(),
+            jsx_import_source: config.runtime.jsx_import_source.clone(),
         },
         host_data,
-    );
+    )?;
 
     let mut runtime_output = runtime.run();
+    for diagnostic in runtime_output.diagnostics {
+        crate::error::print_error(diagnostic.into());
+    }
 
     match runtime_output.result {
         Ok(result) => {
@@ -120,8 +133,8 @@ pub fn run_with_config(
             }
             Ok(())
         }
-        Err(error) => {
-            // Extract detailed error information from Nova
+        Err(RuntimeFailure::Diagnostic(error)) => Err(error.into()),
+        Err(RuntimeFailure::JavaScript(error)) => {
             let error_message =
                 runtime_output
                     .agent
@@ -129,9 +142,8 @@ pub fn run_with_config(
                         error
                             .value()
                             .string_repr(agent, gc)
-                            .as_str(agent)
-                            .expect("String is not valid UTF-8")
-                            .to_string()
+                            .to_string_lossy(agent)
+                            .into_owned()
                     });
 
             // Try to get the first file from our runtime files to show source context
@@ -163,19 +175,16 @@ pub fn run_with_config(
                 };
 
                 RuntimeError::runtime_error_with_location(
-                    error_message.clone(),
+                    error_message,
                     content.clone(),
                     path.clone(),
                     source_span,
                 )
             } else {
-                RuntimeError::runtime_error(error_message.clone())
+                RuntimeError::runtime_error(error_message)
             };
 
-            ErrorReporter::print_error(&enhanced_error);
-
-            // Exit directly instead of returning another error to avoid double printing
-            std::process::exit(1);
+            Err(enhanced_error.into())
         }
     }
 }
@@ -195,7 +204,7 @@ fn apply_file_filters(
     for file in files {
         let file_path = match &file {
             RuntimeFile::Local { path } => path,
-            RuntimeFile::Embedded { path, .. } => path,
+            RuntimeFile::Source { path, .. } => path,
         };
 
         // Check exclude patterns first
@@ -233,28 +242,34 @@ fn apply_file_filters(
 
 /// Build import map from configuration
 #[allow(clippy::result_large_err)]
-fn build_import_map(
+pub fn build_import_map(
     config: &AndromedaConfig,
-    start_dir: Option<&std::path::Path>,
+    config_dir: &std::path::Path,
 ) -> CliResult<Option<ImportMap>> {
     if config.imports.is_empty() && config.scopes.is_empty() && config.import_map_files.is_empty() {
         return Ok(None);
     }
 
+    // Absolute, so `./src/` resolves the same wherever the program runs from
+    let config_dir = if config_dir.is_absolute() {
+        config_dir.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(config_dir)
+    };
     let mut import_map = ImportMap {
         imports: config.imports.clone(),
         scopes: config.scopes.clone(),
         integrity: config.integrity.clone(),
     };
+    import_map.resolve_relative_to(&config_dir);
 
     // Load import maps from config files
     for config_file in &config.import_map_files {
         let config_path = if std::path::Path::new(config_file).is_absolute() {
             std::path::PathBuf::from(config_file)
         } else {
-            // Make relative to the config directory or start directory
-            let base_dir = start_dir.unwrap_or_else(|| std::path::Path::new("."));
-            base_dir.join(config_file)
+            // Relative to the config file
+            config_dir.join(config_file)
         };
 
         if !config_path.exists() {
@@ -274,11 +289,16 @@ fn build_import_map(
                     config_path.display(),
                     e
                 ),
-                Some(config_path),
+                Some(config_path.clone()),
                 None::<std::io::Error>,
             )
         })?;
 
+        // An import map file's entries are relative to that file.
+        let mut file_import_map = file_import_map;
+        if let Some(dir) = config_path.parent() {
+            file_import_map.resolve_relative_to(dir);
+        }
         import_map.merge(file_import_map);
     }
 

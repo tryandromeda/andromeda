@@ -6,19 +6,40 @@ members = ["crates/*", "tests"]
 edition = "2024"
 license = "Mozilla Public License 2.0"
 repository = "https://github.com/tryandromeda/andromeda"
-version = "0.1.14"
+version = "0.2.0"
 
 [workspace.dependencies]
 andromeda-core = { path = "crates/core" }
-andromeda-runtime = { path = "crates/runtime", features = [
-    "canvas",
-    "crypto",
-    "storage",
-    "serve",
-] }
-anyhow = "1.0.102"
+andromeda-ext-cache-storage = { version = "0.2.0", path = "crates/ext-cache-storage" }
+andromeda-ext-canvas = { version = "0.2.0", path = "crates/ext-canvas" }
+andromeda-ext-command = { version = "0.2.0", path = "crates/ext-command" }
+andromeda-ext-console = { version = "0.2.0", path = "crates/ext-console" }
+andromeda-ext-cron = { version = "0.2.0", path = "crates/ext-cron" }
+andromeda-ext-crypto = { version = "0.2.0", path = "crates/ext-crypto" }
+andromeda-ext-fetch = { version = "0.2.0", path = "crates/ext-fetch" }
+andromeda-ext-ffi = { version = "0.2.0", path = "crates/ext-ffi" }
+andromeda-ext-file = { version = "0.2.0", path = "crates/ext-file" }
+andromeda-ext-fs = { version = "0.2.0", path = "crates/ext-fs" }
+andromeda-ext-http = { version = "0.2.0", path = "crates/ext-http" }
+andromeda-ext-local-storage = { version = "0.2.0", path = "crates/ext-local-storage" }
+andromeda-ext-net = { version = "0.2.0", path = "crates/ext-net" }
+andromeda-ext-process = { version = "0.2.0", path = "crates/ext-process" }
+andromeda-ext-sockets = { version = "0.2.0", path = "crates/ext-sockets" }
+andromeda-ext-sqlite = { version = "0.2.0", path = "crates/ext-sqlite" }
+andromeda-ext-streams = { version = "0.2.0", path = "crates/ext-streams" }
+andromeda-ext-time = { version = "0.2.0", path = "crates/ext-time" }
+andromeda-ext-tls = { version = "0.2.0", path = "crates/ext-tls" }
+andromeda-ext-tty = { version = "0.2.0", path = "crates/ext-tty" }
+andromeda-ext-url = { version = "0.2.0", path = "crates/ext-url" }
+andromeda-ext-virtualfs = { version = "0.2.0", path = "crates/ext-virtualfs" }
+andromeda-ext-web = { version = "0.2.0", path = "crates/ext-web" }
+andromeda-ext-web-locks = { version = "0.2.0", path = "crates/ext-web-locks" }
+andromeda-ext-webidl = { version = "0.2.0", path = "crates/ext-webidl" }
+andromeda-ext-window = { version = "0.2.0", path = "crates/ext-window" }
+andromeda-ext-workers = { version = "0.2.0", path = "crates/ext-workers" }
+andromeda-extension-io = { version = "0.2.0", path = "crates/extension-io" }
+aes = "0.8.4"
 anymap = "0.12.1"
-async-trait = "0.1.89"
 base64-simd = "0.8.0"
 chrono = { version = "0.4.44", features = ["serde"] }
 clap = { version = "4.6.1", features = ["derive"] }
@@ -26,38 +47,33 @@ clap_complete = "4.6.5"
 console = "0.16.3"
 toml = "1.1.2"
 cosmic-text = "0.19.0"
-dprint-core = "0.67.4"
-dprint-plugin-typescript = "0.96.0"
-dprint-plugin-json = "0.21.3"
-env_logger = "0.11.10"
+encoding_rs = "0.8.35"
+flate2 = "1.0"
+brotli = "7.0"
+zstd = "0.13"
 futures = "0.3.32"
-glob = "0.3.3"
-hotpath = { version = "0.29" }
-indexmap = "2.14.0"
+getrandom = "0.4.2"
+hotpath = "0.33.3"
 image = "0.25.10"
 libloading = "0.9.0"
 libffi = "5.1.0"
-libsui = "0.14.0"
-log = "0.4.29"
 lru = "0.18.0"
-lsp-types = "0.97.0"
-nova_vm = { git = "https://github.com/trynova/nova", rev = "bece61acd71a8a980d83cad2a0c3cd3e56614229" }
+libc = "0.2.183"
+nova_vm = { git = "https://github.com/load1n9/nova", rev = "1a8d84d74af45e320cdf1951a14f29e6c07e40e9" }
 nu-ansi-term = "0.50.3"
 owo-colors = "4.3.0"
-oxc_codegen = "0.124.0"
 oxc_ast = "0.124.0"
-oxc_minifier = "0.124.0"
-oxc_mangler = "0.124.0"
 oxc_allocator = "0.124.0"
 oxc_diagnostics = "0.124.0"
-oxc-miette = { version = "2.7.1", features = ["fancy"] }
+oxc-miette = "2.7.1"
 oxc_parser = "0.124.0"
-oxc_semantic = "0.124.0"
 oxc_span = "0.124.0"
-oxc_transformer = "0.124.0"
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "ecdh", "pkcs8", "std"] }
 rand = "0.10.1"
 reedline = "0.48.0"
 regex = "1.12.3"
+urlpattern = "0.6.0"
+regress = "0.12.0"
 rustls = "0.23.40"
 rustls-pemfile = "2.2.0"
 rustls-pki-types = "1.14.1"
@@ -71,9 +87,9 @@ saffron = "0.1.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 serde_yaml = "0.9.34-deprecated"
+sha2 = "0.10.9"
 socket2 = "0.6.3"
 
-swash = "0.2.8"
 trust-dns-resolver = "0.23.2"
 signal-hook = "0.4.4"
 thiserror = "2.0.18"
@@ -81,14 +97,14 @@ tempfile = "3.27.0"
 tokio = { version = "1.52.3", features = ["rt", "sync", "time", "fs"] }
 tokio-rustls = "0.26.4"
 tokio-test = "0.4.5"
-tower-lsp = "0.20.0"
 ureq = { version = "3.3.0", features = ["json"] }
 url = { version = "2.5.8", features = ["serde", "expose_internals"] }
 uuid = { version = "1.23.1", features = ["v4"] }
 webpki-roots = "1.0.7"
-wgpu = { version = "27.0.1", features = ["wgsl", "webgpu"] }
+wgpu = { version = "31.0.1", features = ["wgsl", "webgpu"] }
 winit = "0.30"
 raw-window-handle = "0.6"
+x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
 
 [profile.dev]
 split-debuginfo = "packed"

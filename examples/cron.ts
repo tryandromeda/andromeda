@@ -1,7 +1,10 @@
+import { exit } from "andromeda:process";
+import { cron } from "andromeda:cron";
+
 let executionCount = 0;
 const maxExecutions = 3;
 
-Andromeda.cron("simple-test", "* * * * *", () => {
+cron("simple-test", "* * * * *", () => {
   executionCount++;
   console.log(
     `Cron job executed ${executionCount}/${maxExecutions} at:`,
@@ -10,7 +13,7 @@ Andromeda.cron("simple-test", "* * * * *", () => {
 
   if (executionCount >= maxExecutions) {
     console.log("Test completed - stopping runtime");
-    Andromeda.exit(0);
+    exit(0);
   }
 });
 

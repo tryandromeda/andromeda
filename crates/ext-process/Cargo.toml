@@ -1,0 +1,16 @@
+[package]
+name = "andromeda-ext-process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+hotpath = ["hotpath/hotpath"]
+
+[dependencies]
+andromeda-core.workspace = true
+hotpath.workspace = true
+nova_vm = { workspace = true, features = ["typescript"] }
+signal-hook.workspace = true
+tokio = { workspace = true, features = ["signal"] }

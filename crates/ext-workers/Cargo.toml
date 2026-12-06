@@ -1,0 +1,16 @@
+[package]
+name = "andromeda-ext-workers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+hotpath = ["hotpath/hotpath"]
+jsx = ["andromeda-core/jsx", "nova_vm/jsx"]
+
+[dependencies]
+andromeda-core.workspace = true
+nova_vm = { workspace = true, features = ["typescript"] }
+hotpath.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }

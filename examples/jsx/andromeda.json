@@ -1,0 +1,4 @@
+{
+  "runtime": { "jsx_import_source": "demo" },
+  "imports": { "demo/": "./" }
+}

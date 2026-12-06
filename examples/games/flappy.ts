@@ -1,3 +1,5 @@
+import { Window, createWindow } from "andromeda:window";
+
 const WIDTH = 480;
 const HEIGHT = 640;
 const HEADER_H = 56;
@@ -112,7 +114,7 @@ function fresh(best: number): State {
   };
 }
 
-const win = Andromeda.createWindow({
+const win = createWindow({
   title: "Andromeda Flap",
   width: WIDTH,
   height: HEIGHT,
@@ -475,7 +477,7 @@ function render() {
   }
 }
 
-await Andromeda.Window.mainloop(() => {
+await Window.mainloop(() => {
   update();
   render();
   win.presentCanvas(canvas);

@@ -2,23 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Andromeda CLI library.
-//!
-//! This crate provides the command-line interface functionality for Andromeda,
-//! including running, compiling, formatting, linting, and bundling JavaScript/TypeScript code.
+//! Andromeda reference CLI.
 
-pub mod bundle;
-pub mod compile;
 pub mod config;
 pub mod error;
-pub mod format;
-pub mod helper;
-pub mod lint;
-pub mod lsp;
+mod loader;
+mod profile;
 pub mod repl;
 pub mod run;
 pub mod styles;
-pub mod task;
 
 // Re-export error types for convenience
 pub use error::{CliError, CliResult, IntoCliResult};

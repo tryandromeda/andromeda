@@ -1,3 +1,5 @@
+import { Window, createWindow } from "andromeda:window";
+
 const WIDTH = 720;
 const HEIGHT = 540;
 const HEADER_H = 56;
@@ -138,7 +140,7 @@ function fresh(best: number, score = 0, lives = 3, level = 1): State {
   };
 }
 
-const win = Andromeda.createWindow({
+const win = createWindow({
   title: "Andromeda Asteroids",
   width: WIDTH,
   height: HEIGHT,
@@ -456,7 +458,7 @@ function render() {
   }
 }
 
-await Andromeda.Window.mainloop(() => {
+await Window.mainloop(() => {
   update();
   render();
   win.presentCanvas(canvas);

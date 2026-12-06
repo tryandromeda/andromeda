@@ -11,9 +11,9 @@ publish = true
 default = []
 hotpath = ["hotpath/hotpath"]
 hotpath-alloc = ["hotpath/hotpath-alloc"]
+jsx = ["nova_vm/jsx"]
 
 [dependencies]
-anyhow.workspace = true
 nova_vm.workspace = true
 anymap.workspace = true
 tokio.workspace = true
@@ -23,7 +23,6 @@ oxc_parser.workspace = true
 oxc_ast.workspace = true
 oxc_span.workspace = true
 oxc_allocator.workspace = true
-owo-colors.workspace = true
 thiserror.workspace = true
 url.workspace = true
 ureq.workspace = true

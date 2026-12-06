@@ -1,0 +1,18 @@
+[package]
+name = "andromeda-ext-virtualfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+hotpath = ["hotpath/hotpath"]
+
+[dependencies]
+andromeda-core.workspace = true
+nova_vm = { workspace = true, features = ["typescript"] }
+andromeda-extension-io.workspace = true
+base64-simd.workspace = true
+hotpath.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
