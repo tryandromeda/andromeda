@@ -10,7 +10,7 @@ use std::{
     collections::{BinaryHeap, HashMap, VecDeque},
     path::{Path, PathBuf},
     str,
-    sync::{atomic::Ordering, mpsc::Receiver},
+    sync::{Arc, atomic::Ordering, mpsc::Receiver},
     time::{Duration, Instant},
 };
 
@@ -28,24 +28,8 @@ use nova_vm::{
 
 use crate::{
     Extension, HostData, MacroTask, RuntimeError, RuntimeResult, exit_with_parse_errors,
-    module::ImportMap,
+    module::{ImportMap, ModuleLoader, absolute_referrer},
 };
-
-/// Default `jsxImportSource` when a project doesn't configure one.
-#[cfg(feature = "jsx")]
-const DEFAULT_JSX_IMPORT_SOURCE: &str = "andromeda:jsx";
-
-/// Placeholder module for `andromeda:jsx/jsx-runtime` that builds plain
-/// `{ type, props, key }` vnodes. Set `jsxImportSource` to use a real runtime.
-#[cfg(feature = "jsx")]
-const JSX_RUNTIME_SOURCE: &str = r#"
-function jsx(type, props, key) {
-  return { type, props: props ?? {}, key: key ?? null };
-}
-const jsxs = jsx;
-const Fragment = "andromeda:fragment";
-export { jsx, jsxs, Fragment };
-"#;
 
 /// Whether a module specifier/path names a JSX source (`.jsx`/`.tsx`).
 /// Set per module since JSX rejects `<Type>value` casts.
@@ -83,18 +67,16 @@ impl Ord for TimedJob {
 }
 
 pub struct RuntimeHostHooks<UserMacroTask> {
-    /// Every module loaded so far, by `module_cache_key`. The spec requires
-    /// each request to resolve to the same Module Record every time.
+    /// Module records keyed by their resolved identity.
     pub(crate) module_map: RefCell<HashMap<String, Global<SourceTextModule<'static>>>>,
     pub(crate) promise_job_queue: RefCell<VecDeque<Job>>,
     pub(crate) timeout_job_queue: RefCell<BinaryHeap<TimedJob>>,
     pub host_data: HostData<UserMacroTask>,
     pub(crate) base_path: PathBuf,
     pub(crate) import_map: Option<ImportMap>,
-    /// See `RuntimeConfig::jsx_import_source`. Defaults to
-    /// `DEFAULT_JSX_IMPORT_SOURCE`; `Runtime::new` overwrites it from config.
+    module_loader: Option<Arc<dyn ModuleLoader>>,
     #[cfg(feature = "jsx")]
-    pub(crate) jsx_import_source: String,
+    pub(crate) jsx_import_source: Option<String>,
     /// Net count of rejected promises with no handler yet (up on `Reject`,
     /// down on `Handle`). `Runtime::run` exits non-zero if it's nonzero once drained.
     pub(crate) unhandled_rejection_count: Cell<i64>,
@@ -106,132 +88,12 @@ impl<UserMacroTask> std::fmt::Debug for RuntimeHostHooks<UserMacroTask> {
     }
 }
 
-/// Modules built into the runtime, served under their `andromeda:` specifier.
-const BUILTIN_MODULES: &[(&str, &str)] = &[
-    // WinterTC Sockets API (https://sockets-api.proposal.wintertc.org/)
-    (
-        "andromeda:sockets",
-        include_str!("../../../namespace/sockets.ts"),
-    ),
-];
-
-/// Where downloaded remote modules are kept:
-/// `ANDROMEDA_DIR` if set, else the platform cache directory
-/// (`~/Library/Caches/andromeda`, `$XDG_CACHE_HOME/andromeda` or
-/// `~/.cache/andromeda`, `%LOCALAPPDATA%\andromeda`).
-fn andromeda_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("ANDROMEDA_DIR") {
-        return Some(PathBuf::from(dir));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        return home.map(|h| h.join("Library/Caches/andromeda"));
-    }
-    if cfg!(windows) {
-        return std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("andromeda"));
-    }
-    std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| h.join(".cache")))
-        .map(|d| d.join("andromeda"))
-}
-
-/// The cache file for a remote module: `remote/<scheme>/<host>/<sha256(url)>`.
-fn remote_cache_path(url: &str) -> Option<PathBuf> {
-    use sha2::{Digest, Sha256};
-    let parsed = url::Url::parse(url).ok()?;
-    if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return None;
-    }
-    let host = match parsed.port() {
-        Some(port) => format!("{}_PORT{port}", parsed.host_str()?),
-        None => parsed.host_str()?.to_string(),
-    };
-    let digest = Sha256::digest(url.as_bytes());
-    let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    Some(
-        andromeda_dir()?
-            .join("remote")
-            .join(parsed.scheme())
-            .join(host)
-            .join(name),
-    )
-}
-
-/// A cached copy of a remote module, unless `ANDROMEDA_RELOAD` (`--reload`) is set.
-pub(crate) fn remote_cache_read(url: &str) -> Option<String> {
-    if std::env::var_os("ANDROMEDA_RELOAD").is_some() {
-        return None;
-    }
-    std::fs::read_to_string(remote_cache_path(url)?).ok()
-}
-
-/// Best effort: a module that can't be cached still loads.
-pub(crate) fn remote_cache_write(url: &str, content: &str) {
-    let Some(path) = remote_cache_path(url) else {
-        return;
-    };
-    if let Some(dir) = path.parent()
-        && std::fs::create_dir_all(dir).is_ok()
-    {
-        // Write then rename so a crash can't leave a truncated module cached
-        let temp = path.with_extension("tmp");
-        if std::fs::write(&temp, content).is_ok() {
-            let _ = std::fs::rename(&temp, &path);
-        }
-    }
-}
-
-fn file_url_path(specifier: &str) -> Option<String> {
-    let url = url::Url::parse(specifier).ok()?;
-    if url.scheme() != "file" {
-        return None;
-    }
-    url.to_file_path()
-        .ok()
-        .map(|path| path.to_string_lossy().into_owned())
-}
-
-/// A path as an absolute, normalized one (URLs as they are), for matching
-/// import map keys and scopes, which are absolute.
-fn absolute_referrer(referrer: &Path) -> String {
-    let text = referrer.to_string_lossy();
-    if text.starts_with("http://") || text.starts_with("https://") {
-        return text.to_string();
-    }
-    if referrer.is_absolute() {
-        return crate::embedded::normalize_path(referrer)
-            .to_string_lossy()
-            .to_string();
-    }
-    let cwd = std::env::current_dir().unwrap_or_default();
-    crate::embedded::normalize_path(&cwd.join(referrer))
-        .to_string_lossy()
-        .to_string()
-}
-
-/// The module map's key for a resolved specifier: URLs as they are, file
-/// paths canonicalized so different spellings name the same module.
-fn module_cache_key(resolved: &str) -> String {
-    // A URL isn't a path on disk, so it falls through unchanged.
-    std::fs::canonicalize(resolved)
-        .map(|path| path.to_string_lossy().to_string())
-        .unwrap_or_else(|_| resolved.to_string())
-}
-
 impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
     pub fn new(host_data: HostData<UserMacroTask>) -> Self {
-        Self {
-            module_map: RefCell::default(),
-            promise_job_queue: RefCell::default(),
-            timeout_job_queue: RefCell::new(BinaryHeap::new()),
+        Self::with_base_path(
             host_data,
-            base_path: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            import_map: None,
-            #[cfg(feature = "jsx")]
-            jsx_import_source: DEFAULT_JSX_IMPORT_SOURCE.to_string(),
-            unhandled_rejection_count: Cell::new(0),
-        }
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        )
     }
 
     pub fn with_base_path(host_data: HostData<UserMacroTask>, base_path: PathBuf) -> Self {
@@ -242,8 +104,9 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
             host_data,
             base_path,
             import_map: None,
+            module_loader: None,
             #[cfg(feature = "jsx")]
-            jsx_import_source: DEFAULT_JSX_IMPORT_SOURCE.to_string(),
+            jsx_import_source: None,
             unhandled_rejection_count: Cell::new(0),
         }
     }
@@ -253,17 +116,14 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
         base_path: PathBuf,
         import_map: ImportMap,
     ) -> Self {
-        Self {
-            module_map: RefCell::default(),
-            promise_job_queue: RefCell::default(),
-            timeout_job_queue: RefCell::new(BinaryHeap::new()),
-            host_data,
-            base_path,
-            import_map: Some(import_map),
-            #[cfg(feature = "jsx")]
-            jsx_import_source: DEFAULT_JSX_IMPORT_SOURCE.to_string(),
-            unhandled_rejection_count: Cell::new(0),
-        }
+        let mut hooks = Self::with_base_path(host_data, base_path);
+        hooks.import_map = Some(import_map);
+        hooks
+    }
+
+    pub fn with_module_loader(mut self, loader: Arc<dyn ModuleLoader>) -> Self {
+        self.module_loader = Some(loader);
+        self
     }
 
     pub fn pop_promise_job(&self) -> Option<Job> {
@@ -315,183 +175,6 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
     /// report this without entering the CLI's process-exiting `Runtime::run` loop.
     pub fn has_unhandled_rejections(&self) -> bool {
         self.unhandled_rejection_count.get() > 0
-    }
-
-    /// Resolve a module specifier relative to a referrer path
-    fn resolve_module_specifier(&self, specifier: &str, referrer_path: &Path) -> String {
-        if let Some(path) = file_url_path(specifier) {
-            return path;
-        }
-        // Try import map resolution first for bare specifiers
-        if let Some(import_map) = &self.import_map
-            && !specifier.starts_with("./")
-            && !specifier.starts_with("../")
-            && !specifier.starts_with("/")
-            && !specifier.contains("://")
-        {
-            // This is a bare specifier, try import map resolution. Scopes
-            // match the importer by its absolute path.
-            let base_url = absolute_referrer(referrer_path);
-            if let Some(mapped_specifier) = import_map.resolve_specifier(specifier, Some(&base_url))
-            {
-                // Use the mapped specifier for resolution
-                return mapped_specifier;
-            }
-        }
-
-        // Handle HTTP URLs directly
-        if specifier.starts_with("http://") || specifier.starts_with("https://") {
-            specifier.to_string()
-        } else {
-            // Check if referrer is a URL (HTTP/HTTPS)
-            let referrer_str = referrer_path.to_string_lossy();
-            if referrer_str.starts_with("http://") || referrer_str.starts_with("https://") {
-                // Use URL joining for URL-to-URL resolution
-                self.resolve_url_specifier(specifier, &referrer_str)
-            } else {
-                // Use file path resolution for file-to-file resolution
-                let resolved = self
-                    .resolve_path_specifier(specifier, referrer_path)
-                    .to_string_lossy()
-                    .to_string();
-                // The import map can remap a path too (`"./a.ts": "./b.ts"`).
-                let normalized = absolute_referrer(Path::new(&resolved));
-                if let Some(import_map) = &self.import_map
-                    && let Some(mapped) = import_map
-                        .remap_resolved(&normalized, Some(&absolute_referrer(referrer_path)))
-                {
-                    return mapped;
-                }
-                resolved
-            }
-        }
-    }
-
-    /// Resolve a path-based specifier (internal helper)
-    fn resolve_path_specifier(&self, specifier: &str, referrer_path: &Path) -> PathBuf {
-        if specifier.starts_with("http://") || specifier.starts_with("https://") {
-            // For HTTP URLs, return the URL as a path-like string
-            // We'll handle this specially in the loading logic
-            PathBuf::from(specifier)
-        } else if specifier.starts_with("./") || specifier.starts_with("../") {
-            // Relative import
-            let referrer_dir = referrer_path.parent().unwrap_or(&self.base_path);
-            referrer_dir.join(specifier)
-        } else if specifier.starts_with("/") {
-            // Absolute import
-            PathBuf::from(specifier)
-        } else {
-            // Relative to base path or bare specifier
-            self.base_path.join(specifier)
-        }
-    }
-
-    /// Resolve a URL-based specifier (internal helper for URL-to-URL resolution)
-    fn resolve_url_specifier(&self, specifier: &str, referrer_url: &str) -> String {
-        if let Some(path) = file_url_path(specifier) {
-            return path;
-        }
-        if specifier.starts_with("http://") || specifier.starts_with("https://") {
-            // Already a full URL
-            specifier.to_string()
-        } else {
-            // Use URL joining for relative imports
-            match url::Url::parse(referrer_url) {
-                Ok(base_url) => {
-                    match base_url.join(specifier) {
-                        Ok(resolved_url) => resolved_url.to_string(),
-                        Err(_) => {
-                            // If URL joining fails, fall back to simple concatenation
-                            // This shouldn't happen with valid URLs, but provides a fallback
-                            if let Some(stripped) = specifier.strip_prefix("./") {
-                                format!("{}/{}", referrer_url.trim_end_matches('/'), stripped)
-                            } else if let Some(stripped) = specifier.strip_prefix("../") {
-                                // Simple fallback for parent directory navigation
-                                let mut base = referrer_url.trim_end_matches('/');
-                                if let Some(last_slash) = base.rfind('/') {
-                                    base = &base[..last_slash];
-                                }
-                                format!("{base}/{stripped}")
-                            } else {
-                                format!("{}/{}", referrer_url.trim_end_matches('/'), specifier)
-                            }
-                        }
-                    }
-                }
-                Err(_) => {
-                    // If base URL parsing fails, use simple string concatenation as fallback
-                    if let Some(stripped) = specifier.strip_prefix("./") {
-                        format!("{}/{}", referrer_url.trim_end_matches('/'), stripped)
-                    } else if let Some(stripped) = specifier.strip_prefix("../") {
-                        // Simple fallback for parent directory navigation
-                        let mut base = referrer_url.trim_end_matches('/');
-                        if let Some(last_slash) = base.rfind('/') {
-                            base = &base[..last_slash];
-                        }
-                        format!("{base}/{stripped}")
-                    } else {
-                        format!("{}/{}", referrer_url.trim_end_matches('/'), specifier)
-                    }
-                }
-            }
-        }
-    }
-
-    /// Resolve module file with proper extension handling
-    fn resolve_extensions(&self, path: PathBuf) -> Option<PathBuf> {
-        let path_str = path.to_string_lossy();
-
-        // HTTP URLs do not need filesystem extension resolution.
-        if path_str.starts_with("http://") || path_str.starts_with("https://") {
-            return Some(path);
-        }
-
-        // A compiled binary's own modules come first (see embedded.rs).
-        if crate::embedded::has_embedded_modules() {
-            let base = crate::embedded::normalize_path(&path);
-            let mut candidates = vec![base.clone()];
-            for ext in &["ts", "js", "mjs", "json"] {
-                candidates.push(base.with_extension(ext));
-                let mut name = base.as_os_str().to_os_string();
-                name.push(".");
-                name.push(ext);
-                candidates.push(PathBuf::from(name));
-            }
-            for candidate in candidates {
-                if crate::embedded::embedded_module(&candidate.to_string_lossy()).is_some() {
-                    return Some(candidate);
-                }
-            }
-        }
-
-        // First try the path as-is
-        if path.exists() {
-            return Some(path);
-        }
-
-        // Get the base path without extension for trying alternatives
-        let path_stem = path.with_extension("");
-
-        // Try different extensions in order of preference
-        for ext in &["ts", "js", "mjs", "json"] {
-            let candidate = path_stem.with_extension(ext);
-            if candidate.exists() {
-                return Some(candidate);
-            }
-        }
-
-        // If the original import had an extension but we didn't find it,
-        // try the path without extension (for cases like './math' -> './math.ts')
-        if path.extension().is_none() {
-            for ext in &["ts", "js", "mjs", "json"] {
-                let candidate = path.with_extension(ext);
-                if candidate.exists() {
-                    return Some(candidate);
-                }
-            }
-        }
-
-        None
     }
 }
 
@@ -548,62 +231,6 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
         let specifier = module_request.specifier(agent);
         let specifier_str = specifier.to_string_lossy(agent);
 
-        // Built-in JSX runtime placeholder, only matched on the default jsxImportSource
-        #[cfg(feature = "jsx")]
-        if self.jsx_import_source == DEFAULT_JSX_IMPORT_SOURCE
-            && specifier_str.as_ref() == "andromeda:jsx/jsx-runtime"
-        {
-            let source_string = NovaString::from_str(agent, JSX_RUNTIME_SOURCE, gc);
-            let realm = agent.current_realm(gc);
-            let module_host_defined =
-                Some(std::rc::Rc::new("andromeda:jsx/jsx-runtime".to_string()) as HostDefined);
-            let result =
-                match parse_module(agent, source_string, realm, module_host_defined, None, gc) {
-                    Ok(module) => Ok(AbstractModule::from(module)),
-                    Err(errors) => Err(agent.throw_exception(
-                        ExceptionType::TypeError,
-                        format!("Failed to parse builtin andromeda:jsx-runtime: {errors:?}"),
-                        gc,
-                    )),
-                };
-            finish_loading_imported_module(agent, referrer, module_request, payload, result, gc);
-            return;
-        }
-
-        if let Some((name, source)) = BUILTIN_MODULES
-            .iter()
-            .find(|(name, _)| *name == specifier_str.as_ref())
-        {
-            let cached = self
-                .module_map
-                .borrow()
-                .get(*name)
-                .map(|module| module.get(agent, gc));
-            let result = match cached {
-                Some(module) => Ok(AbstractModule::from(module)),
-                None => {
-                    let source_string = NovaString::from_str(agent, source, gc);
-                    let realm = agent.current_realm(gc);
-                    let host_defined = Some(std::rc::Rc::new(name.to_string()) as HostDefined);
-                    match parse_module(agent, source_string, realm, host_defined, None, gc) {
-                        Ok(module) => {
-                            self.module_map
-                                .borrow_mut()
-                                .insert(name.to_string(), Global::new(agent, module.unbind()));
-                            Ok(AbstractModule::from(module))
-                        }
-                        Err(errors) => Err(agent.throw_exception(
-                            ExceptionType::TypeError,
-                            format!("Failed to parse builtin {name}: {errors:?}"),
-                            gc,
-                        )),
-                    }
-                }
-            };
-            finish_loading_imported_module(agent, referrer, module_request, payload, result, gc);
-            return;
-        }
-
         // Extract referrer information properly from Nova VM
         let referrer_info = referrer.host_defined(agent);
         let referrer_str = if let Some(host_defined) = referrer_info {
@@ -615,61 +242,56 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
             } else if let Some(string_val) = host_defined.downcast_ref::<String>() {
                 string_val.clone()
             } else {
-                // Fallback to default base path
-                self.base_path.to_string_lossy().to_string()
+                self.base_path
+                    .join("script.js")
+                    .to_string_lossy()
+                    .into_owned()
             }
         } else {
-            // Use runtime's base_path as fallback
-            self.base_path.to_string_lossy().to_string()
+            self.base_path
+                .join("script.js")
+                .to_string_lossy()
+                .into_owned()
         };
 
-        // Resolve the module specifier using the proper referrer
-        let resolved_specifier =
-            if referrer_str.starts_with("http://") || referrer_str.starts_with("https://") {
-                // Referrer is a URL, use URL-based resolution
-                self.resolve_url_specifier(&specifier_str, &referrer_str)
-            } else {
-                // Referrer is a file path, use file-based resolution
-                let referrer_path = PathBuf::from(&referrer_str);
-                self.resolve_module_specifier(&specifier_str, &referrer_path)
-            };
-
-        // For HTTP URLs, skip extension resolution; for file paths, try to resolve extensions
-        let final_specifier = if resolved_specifier.starts_with("http://")
-            || resolved_specifier.starts_with("https://")
-        {
-            resolved_specifier
-        } else {
-            let path_buf = PathBuf::from(&resolved_specifier);
-            match self.resolve_extensions(path_buf) {
-                Some(path) => path.to_string_lossy().to_string(),
-                None => {
-                    // Module not found error
-                    let error = agent.throw_exception(
-                        ExceptionType::TypeError,
-                        format!("Module not found: {resolved_specifier}"),
-                        gc,
-                    );
-                    finish_loading_imported_module(
-                        agent,
-                        referrer,
-                        module_request,
-                        payload,
-                        Err(error),
-                        gc,
-                    );
-                    return;
+        let resolved = self.module_loader.as_ref().map_or_else(
+            || Err(RuntimeError::module_not_found(specifier_str.as_ref()).boxed()),
+            |loader| {
+                let base = absolute_referrer(Path::new(&referrer_str));
+                if let Some(mapped) = self
+                    .import_map
+                    .as_ref()
+                    .and_then(|map| map.map_specifier(&specifier_str, &base))
+                {
+                    loader.resolve_specifier(&mapped, None)
+                } else {
+                    loader.resolve_specifier(&specifier_str, Some(&base))
                 }
+            },
+        );
+        let final_specifier = match resolved {
+            Ok(specifier) => specifier,
+            Err(error) => {
+                let error = agent.throw_exception(ExceptionType::TypeError, error.to_string(), gc);
+                finish_loading_imported_module(
+                    agent,
+                    referrer,
+                    module_request,
+                    payload,
+                    Err(error),
+                    gc,
+                );
+                return;
             }
         };
 
         // Already loaded: hand back the same record. The borrow must end before
         // finish_loading_imported_module recurses into further loads.
-        let cache_key = module_cache_key(&final_specifier);
+        let cache_key = &final_specifier;
         let cached = self
             .module_map
             .borrow()
-            .get(&cache_key)
+            .get(cache_key)
             .map(|module| module.get(agent, gc));
         if let Some(module) = cached {
             finish_loading_imported_module(
@@ -683,95 +305,29 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
             return;
         }
 
-        // Check if this is a JSON module
-        let is_json = final_specifier.ends_with(".json");
-
-        // Read the module source - handle both file system and HTTP URLs
-        let embedded = crate::embedded::embedded_module(&final_specifier);
-        let cached_remote = if embedded.is_some() {
-            None
-        } else {
-            remote_cache_read(&final_specifier)
-        };
-        let source_text = if let Some(content) = embedded {
-            content.to_string()
-        } else if let Some(content) = cached_remote {
-            content
-        } else if final_specifier.starts_with("http://") || final_specifier.starts_with("https://")
-        {
-            match ureq::get(&final_specifier).call() {
-                Ok(mut response) => match response.body_mut().read_to_string() {
-                    Ok(content) => {
-                        remote_cache_write(&final_specifier, &content);
-                        content
-                    }
-                    Err(error) => {
-                        let rt_err = crate::error::RuntimeError::http_module_load_error(
-                            final_specifier.clone(),
-                            "read_body",
-                            error.to_string(),
-                        );
-                        let error =
-                            agent.throw_exception(ExceptionType::TypeError, rt_err.to_string(), gc);
-                        finish_loading_imported_module(
-                            agent,
-                            referrer,
-                            module_request,
-                            payload,
-                            Err(error),
-                            gc,
-                        );
-                        return;
-                    }
-                },
-                Err(error) => {
-                    let rt_err = crate::error::RuntimeError::http_module_load_error(
-                        final_specifier.clone(),
-                        "fetch",
-                        error.to_string(),
-                    );
-                    let error =
-                        agent.throw_exception(ExceptionType::TypeError, rt_err.to_string(), gc);
-                    finish_loading_imported_module(
-                        agent,
-                        referrer,
-                        module_request,
-                        payload,
-                        Err(error),
-                        gc,
-                    );
-                    return;
-                }
-            }
-        } else {
-            let file_path = PathBuf::from(&final_specifier);
-            match std::fs::read_to_string(&file_path) {
-                Ok(content) => content,
-                Err(error) => {
-                    let error = agent.throw_exception(
-                        ExceptionType::TypeError,
-                        format!("Failed to read module {}: {}", file_path.display(), error),
-                        gc,
-                    );
-                    finish_loading_imported_module(
-                        agent,
-                        referrer,
-                        module_request,
-                        payload,
-                        Err(error),
-                        gc,
-                    );
-                    return;
-                }
+        let source = self.module_loader.as_ref().map_or_else(
+            || Err(RuntimeError::module_not_found(&final_specifier).boxed()),
+            |loader| loader.load_module(&final_specifier),
+        );
+        let source = match source {
+            Ok(source) => source,
+            Err(error) => {
+                let error = agent.throw_exception(ExceptionType::TypeError, error.to_string(), gc);
+                finish_loading_imported_module(
+                    agent,
+                    referrer,
+                    module_request,
+                    payload,
+                    Err(error),
+                    gc,
+                );
+                return;
             }
         };
-
-        // Handle JSON modules specially
-        let final_source = if is_json {
-            // For JSON modules, wrap the JSON in a JavaScript module that exports it as default
-            format!("export default {source_text};")
+        let final_source = if final_specifier.ends_with(".json") {
+            format!("export default {source};")
         } else {
-            source_text
+            source
         };
 
         // Convert to Nova string
@@ -788,7 +344,9 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
             realm,
             module_host_defined,
             #[cfg(feature = "jsx")]
-            is_jsx_specifier(&final_specifier).then_some(self.jsx_import_source.as_str()),
+            self.jsx_import_source
+                .as_deref()
+                .filter(|_| is_jsx_specifier(&final_specifier)),
             #[cfg(not(feature = "jsx"))]
             None,
             gc,
@@ -798,7 +356,7 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
                 // back to this module finds it rather than parsing it again.
                 self.module_map
                     .borrow_mut()
-                    .insert(cache_key, Global::new(agent, module.unbind()));
+                    .insert(final_specifier, Global::new(agent, module.unbind()));
                 let abstract_module = AbstractModule::from(module);
                 finish_loading_imported_module(
                     agent,
@@ -850,14 +408,14 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
             // Try to get the module specifier from host_defined
             if let Some(specifier_rc) = host_defined.downcast_ref::<std::rc::Rc<String>>() {
                 let specifier = specifier_rc.as_str();
-                if specifier.starts_with("http://") || specifier.starts_with("https://") {
+                if !Path::new(specifier).is_absolute() && url::Url::parse(specifier).is_ok() {
                     specifier.to_string()
                 } else {
                     path_to_file_url(std::path::Path::new(specifier))
                 }
             } else if let Some(specifier_string) = host_defined.downcast_ref::<String>() {
-                if specifier_string.starts_with("http://")
-                    || specifier_string.starts_with("https://")
+                if !Path::new(specifier_string).is_absolute()
+                    && url::Url::parse(specifier_string).is_ok()
                 {
                     specifier_string.clone()
                 } else {
@@ -897,21 +455,14 @@ pub type EventLoopHandler<UserMacroTask> = fn(
 );
 
 pub enum RuntimeFile {
-    Embedded {
-        path: String,
-        content: &'static [u8],
-    },
-    Local {
-        path: String,
-    },
+    Source { path: String, content: String },
+    Local { path: String },
 }
 
 impl RuntimeFile {
     fn read(&self) -> RuntimeResult<String> {
         match self {
-            RuntimeFile::Embedded { path: _, content } => {
-                Ok(String::from_utf8_lossy(content).into_owned())
-            }
+            RuntimeFile::Source { content, .. } => Ok(content.clone()),
             RuntimeFile::Local { path } => std::fs::read_to_string(path)
                 .map_err(|e| Box::new(RuntimeError::fs_error(e, "read", path))),
         }
@@ -919,14 +470,23 @@ impl RuntimeFile {
 
     fn get_path(&self) -> &str {
         match self {
-            RuntimeFile::Embedded { path, content: _ } => path,
+            RuntimeFile::Source { path, .. } => path,
             RuntimeFile::Local { path } => path,
+        }
+    }
+
+    fn module_key(&self) -> String {
+        match self {
+            Self::Source { path, .. } => path.clone(),
+            Self::Local { path } => std::fs::canonicalize(path)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| path.clone()),
         }
     }
 
     fn validate(&self) -> RuntimeResult<()> {
         match self {
-            RuntimeFile::Embedded { .. } => Ok(()),
+            RuntimeFile::Source { .. } => Ok(()),
             RuntimeFile::Local { path } => {
                 let path_obj = std::path::Path::new(path);
                 if !path_obj.exists() {
@@ -979,12 +539,12 @@ pub struct RuntimeConfig<UserMacroTask: 'static> {
     pub macro_task_rx: Receiver<MacroTask<UserMacroTask>>,
     /// Import map for module resolution
     pub import_map: Option<ImportMap>,
+    /// Host-selected resolver and source loader for imports.
+    pub module_loader: Option<Arc<dyn ModuleLoader>>,
     /// Optional per-iteration hook invoked inside the main run loop. See
     /// [`PreTickHook`] for semantics and threading constraints.
     pub pre_tick_hook: Option<PreTickHook<UserMacroTask>>,
-    /// Module the automatic JSX runtime imports from (`"react"` means `react/jsx-runtime`).
-    /// `None` uses `DEFAULT_JSX_IMPORT_SOURCE`.
-    #[cfg(feature = "jsx")]
+    /// Module prefix for automatic JSX imports when the parser supports JSX.
     pub jsx_import_source: Option<String>,
 }
 
@@ -1015,15 +575,12 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             })
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-        #[cfg_attr(not(feature = "jsx"), allow(unused_mut))]
-        let mut host_hooks = if let Some(import_map) = config.import_map.clone() {
-            RuntimeHostHooks::with_import_map(host_data, base_path, import_map)
-        } else {
-            RuntimeHostHooks::with_base_path(host_data, base_path)
-        };
+        let mut host_hooks = RuntimeHostHooks::with_base_path(host_data, base_path);
+        host_hooks.import_map = config.import_map.take();
+        host_hooks.module_loader = config.module_loader.take();
         #[cfg(feature = "jsx")]
-        if let Some(jsx_import_source) = config.jsx_import_source.clone() {
-            host_hooks.jsx_import_source = jsx_import_source;
+        {
+            host_hooks.jsx_import_source = config.jsx_import_source.clone();
         }
 
         let host_hooks: &RuntimeHostHooks<UserMacroTask> = &*Box::leak(Box::new(host_hooks));
@@ -1156,7 +713,8 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
                     Some(std::rc::Rc::new(file.get_path().to_string()) as HostDefined),
                     #[cfg(feature = "jsx")]
                     is_jsx_specifier(file.get_path())
-                        .then_some(self.host_hooks.jsx_import_source.as_str()),
+                        .then_some(self.host_hooks.jsx_import_source.as_deref())
+                        .flatten(),
                     #[cfg(not(feature = "jsx"))]
                     None,
                     gc.nogc(),
@@ -1164,10 +722,10 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
                     Ok(module) => {
                         // The entry module is in the map too, so a module
                         // that imports it back gets this same instance.
-                        self.host_hooks.module_map.borrow_mut().insert(
-                            module_cache_key(file.get_path()),
-                            Global::new(agent, module.unbind()),
-                        );
+                        self.host_hooks
+                            .module_map
+                            .borrow_mut()
+                            .insert(file.module_key(), Global::new(agent, module.unbind()));
                         module
                     }
                     Err(errors) => exit_with_parse_errors(

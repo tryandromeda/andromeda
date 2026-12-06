@@ -66,19 +66,6 @@ pub enum CliError {
         error_span: Option<SourceSpan>,
     },
 
-    #[error("Compilation failed: {reason}")]
-    #[diagnostic(
-        code(andromeda::cli::compile_error),
-        help("Check that you have write permissions for the output directory.")
-    )]
-    CompileError {
-        reason: String,
-        input_path: PathBuf,
-        output_path: PathBuf,
-        #[source]
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
-    },
-
     #[error("REPL error: {message}")]
     #[diagnostic(
         code(andromeda::cli::repl_error),
@@ -132,28 +119,6 @@ pub enum CliError {
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
 
-    #[error("Task error: {message}")]
-    #[diagnostic(
-        code(andromeda::cli::task_error),
-        help("Check your task configuration in andromeda.toml")
-    )]
-    TaskError {
-        message: String,
-        task_name: Option<String>,
-    },
-
-    #[error("Bundle failed at {stage} stage for {}", input_path.display())]
-    #[diagnostic(
-        code(andromeda::cli::bundle_failed),
-        help("Check the source file for the reported diagnostics and re-run the bundle command.")
-    )]
-    BundleError {
-        input_path: PathBuf,
-        stage: BundleStage,
-        message: String,
-        diagnostics: Vec<String>,
-    },
-
     #[error("Upgrade failed during {operation}: {message}")]
     #[diagnostic(
         code(andromeda::cli::upgrade_failed),
@@ -165,24 +130,6 @@ pub enum CliError {
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
-}
-
-/// Stage of bundling at which a `BundleError` occurred.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BundleStage {
-    Parse,
-    Semantic,
-    Transform,
-}
-
-impl std::fmt::Display for BundleStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            BundleStage::Parse => f.write_str("parse"),
-            BundleStage::Semantic => f.write_str("semantic"),
-            BundleStage::Transform => f.write_str("transform"),
-        }
-    }
 }
 
 impl CliError {
@@ -271,21 +218,6 @@ impl CliError {
         }
     }
 
-    /// Create a compilation error
-    pub fn compile_error(
-        reason: String,
-        input_path: PathBuf,
-        output_path: PathBuf,
-        source: Option<impl std::error::Error + Send + Sync + 'static>,
-    ) -> Self {
-        Self::CompileError {
-            reason,
-            input_path,
-            output_path,
-            source: source.map(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
-        }
-    }
-
     /// Create a REPL error
     pub fn repl_error(
         message: String,
@@ -334,26 +266,6 @@ impl CliError {
             message,
             config_path,
             source: source.map(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
-        }
-    }
-
-    /// Create a task error
-    pub fn task_error(message: String, task_name: Option<String>) -> Self {
-        Self::TaskError { message, task_name }
-    }
-
-    /// Create a bundle error
-    pub fn bundle_error(
-        input_path: PathBuf,
-        stage: BundleStage,
-        message: impl Into<String>,
-        diagnostics: Vec<String>,
-    ) -> Self {
-        Self::BundleError {
-            input_path,
-            stage,
-            message: message.into(),
-            diagnostics,
         }
     }
 
@@ -433,10 +345,7 @@ impl From<RuntimeError> for CliError {
             },
             RuntimeError::TaskError {
                 task_id, message, ..
-            } => CliError::TaskError {
-                message: format!("Task {} error: {}", task_id, message),
-                task_name: Some(format!("task_{}", task_id)),
-            },
+            } => CliError::runtime_error_simple(format!("Task {task_id} error: {message}")),
             RuntimeError::NetworkError {
                 url, error_message, ..
             } => CliError::RuntimeError {

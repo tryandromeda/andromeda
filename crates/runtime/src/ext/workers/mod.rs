@@ -12,7 +12,7 @@ use std::sync::{
 use std::thread::JoinHandle;
 
 use andromeda_core::{
-    Extension, ExtensionOp, HostData, MacroTask, OpsStorage, Runtime, RuntimeConfig,
+    Extension, ExtensionOp, HostData, MacroTask, ModuleLoader, OpsStorage, Runtime, RuntimeConfig,
 };
 use nova_vm::{
     ecmascript::{
@@ -100,7 +100,6 @@ pub struct WorkerRecord {
     pub thread_join: Mutex<Option<JoinHandle<()>>>,
 }
 
-#[derive(Default)]
 pub struct WorkersResources {
     pub workers: Mutex<HashMap<u32, Arc<WorkerRecord>>>,
     pub next_worker_id: AtomicU32,
@@ -112,6 +111,14 @@ pub struct WorkersResources {
     pub self_close_flag: Arc<AtomicBool>,
     /// Name of this worker (when running in worker mode). Empty in the parent.
     pub worker_name: Mutex<String>,
+    profile: Arc<dyn Fn() -> WorkerProfile + Send + Sync>,
+}
+
+pub struct WorkerProfile {
+    pub extensions: Vec<Extension>,
+    pub builtins: Vec<&'static str>,
+    pub module_loader: Option<Arc<dyn ModuleLoader>>,
+    pub jsx_import_source: Option<String>,
 }
 
 #[derive(Default)]
@@ -119,7 +126,7 @@ pub struct WorkersExt;
 
 impl WorkersExt {
     #[hotpath::measure]
-    pub fn new_extension() -> Extension {
+    pub fn new_extension(profile: impl Fn() -> WorkerProfile + Send + Sync + 'static) -> Extension {
         Extension {
             name: "workers",
             ops: vec![
@@ -147,16 +154,21 @@ impl WorkersExt {
                 ExtensionOp::new("op_worker_is_worker", Self::op_worker_is_worker, 0, false),
                 ExtensionOp::new("op_worker_get_name", Self::op_worker_get_name, 0, false),
             ],
-            storage: Some(Box::new(|storage: &mut OpsStorage| {
-                let res = WorkersResources::default();
-                WORKER_INIT.with(|cell| {
-                    if let Some(init) = cell.borrow_mut().take() {
-                        res.is_worker.store(true, Ordering::Release);
-                        *res.worker_name.lock().unwrap() = init.name;
-                        *res.outbound_to_parent.lock().unwrap() = Some(init.outbound);
-                    }
+            storage: Some(Box::new(move |storage: &mut OpsStorage| {
+                let init = WORKER_INIT.with(|cell| cell.borrow_mut().take());
+                let is_worker = init.is_some();
+                let (name, outbound) = init
+                    .map(|init| (init.name, Some(init.outbound)))
+                    .unwrap_or_default();
+                storage.insert(WorkersResources {
+                    workers: Mutex::default(),
+                    next_worker_id: AtomicU32::new(0),
+                    is_worker: AtomicBool::new(is_worker),
+                    outbound_to_parent: Mutex::new(outbound),
+                    self_close_flag: Arc::default(),
+                    worker_name: Mutex::new(name),
+                    profile: Arc::new(profile),
                 });
-                storage.insert(res);
             })),
             files: vec![
                 include_str!("./worker.ts"),
@@ -306,6 +318,7 @@ impl WorkersExt {
                 }));
         });
 
+        let profile = Self::with_resources(agent, |resources| resources.profile.clone());
         let worker_terminate = terminate_flag.clone();
         let worker_name = name.clone();
         let tokio_handle = tokio::runtime::Handle::try_current().ok();
@@ -319,6 +332,7 @@ impl WorkersExt {
                     rx_inbound,
                     tx_outbound,
                     worker_terminate,
+                    profile(),
                 );
             })
             .expect("failed to spawn worker thread");
@@ -499,11 +513,10 @@ fn run_worker_thread(
     rx_inbound: mpsc::Receiver<WorkerInbound>,
     tx_outbound: mpsc::Sender<WorkerOutbound>,
     terminate_flag: Arc<AtomicBool>,
+    profile: WorkerProfile,
 ) {
     let (worker_macro_tx, worker_macro_rx) = mpsc::channel();
     let host_data = HostData::<RuntimeMacroTask>::new(worker_macro_tx.clone());
-
-    let extensions = worker_recommended_extensions();
 
     host_data.macro_task_count.fetch_add(1, Ordering::Release);
 
@@ -537,14 +550,14 @@ fn run_worker_thread(
         no_strict: false,
         files: vec![],
         verbose: false,
-        extensions,
+        extensions: profile.extensions,
         builtins: vec![],
         eventloop_handler: crate::recommended_eventloop_handler,
         macro_task_rx: worker_macro_rx,
         import_map: None,
+        module_loader: profile.module_loader,
         pre_tick_hook: None,
-        #[cfg(feature = "jsx")]
-        jsx_import_source: None,
+        jsx_import_source: profile.jsx_import_source.clone(),
     };
 
     WORKER_INIT.with(|cell| {
@@ -578,7 +591,7 @@ fn run_worker_thread(
     runtime
         .agent
         .run_in_realm(&runtime.realm_root, |agent, mut gc| {
-            for builtin in &[include_str!("../../../../../namespace/mod.ts")] {
+            for builtin in profile.builtins {
                 let realm = agent.current_realm(gc.nogc());
                 let source_text = NovaString::from_str(agent, builtin, gc.nogc());
                 let script = match parse_script(agent, source_text, realm, true, None, gc.nogc()) {
@@ -613,9 +626,8 @@ fn run_worker_thread(
                     source_text,
                     realm,
                     host_defined,
-                    // TODO: workers don't see the main Runtime's `jsxImportSource`, only the core default
                     #[cfg(feature = "jsx")]
-                    is_jsx.then_some("andromeda:jsx"),
+                    profile.jsx_import_source.as_deref().filter(|_| is_jsx),
                     #[cfg(not(feature = "jsx"))]
                     None,
                     gc.nogc(),
@@ -675,56 +687,6 @@ fn clear_leaked_outbound(host_hooks: &andromeda_core::RuntimeHostHooks<RuntimeMa
     if let Some(res) = storage.get::<WorkersResources>() {
         let _ = res.outbound_to_parent.lock().unwrap().take();
     }
-}
-
-/// Build the recommended extension set for a worker realm. Same as the
-/// main runtime's `recommended_extensions()` but without `WindowExt`
-pub fn worker_recommended_extensions() -> Vec<Extension> {
-    #[cfg(not(feature = "virtualfs"))]
-    use crate::FsExt;
-    #[cfg(feature = "virtualfs")]
-    use crate::VirtualFsExt;
-    use crate::{
-        CommandExt, ConsoleExt, CronExt, FetchExt, FfiExt, FileExt, NetExt, ProcessExt, StreamsExt,
-        TimeExt, TlsExt, URLExt, WebExt, WebIDLExt, WebLocksExt,
-    };
-
-    vec![
-        WebIDLExt::new_extension(),
-        #[cfg(not(feature = "virtualfs"))]
-        FsExt::new_extension(),
-        #[cfg(feature = "virtualfs")]
-        VirtualFsExt::new_extension(),
-        ConsoleExt::new_extension(),
-        TimeExt::new_extension(),
-        CronExt::new_extension(),
-        ProcessExt::new_extension(),
-        CommandExt::new_extension(),
-        URLExt::new_extension(),
-        WebExt::new_extension(),
-        WebLocksExt::new_extension(),
-        FileExt::new_extension(),
-        FetchExt::new_extension(),
-        NetExt::new_extension(),
-        StreamsExt::new_extension(),
-        TlsExt::new_extension(),
-        FfiExt::new_extension(),
-        // Parallel HTTP serving needs the same server support inside workers.
-        #[cfg(feature = "serve")]
-        crate::ServeExt::new_extension(),
-        #[cfg(feature = "canvas")]
-        crate::CanvasExt::new_extension(),
-        #[cfg(feature = "crypto")]
-        crate::CryptoExt::new_extension(),
-        #[cfg(feature = "storage")]
-        crate::LocalStorageExt::new_extension(),
-        #[cfg(feature = "storage")]
-        crate::SqliteExt::new_extension(),
-        #[cfg(feature = "storage")]
-        crate::CacheStorageExt::new_extension(),
-        // Workers can have workers.
-        WorkersExt::new_extension(),
-    ]
 }
 
 /// Resolve a function stashed on `globalThis` by property name and call

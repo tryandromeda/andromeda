@@ -15,7 +15,8 @@ use std::{
 };
 
 use andromeda_core::{
-    Extension, ExtensionOp, HostData, MacroTask, OpsStorage, Rid, SyncResourceTable,
+    Extension, ExtensionOp, HostData, MacroTask, ModuleLoader, ModuleResult, OpsStorage, Rid,
+    RuntimeError, SyncResourceTable,
 };
 use nova_vm::{
     ecmascript::{
@@ -248,6 +249,29 @@ async fn tls_handshake(
 
 #[derive(Default)]
 pub struct SocketsExt;
+
+impl ModuleLoader for SocketsExt {
+    fn load_module(&self, specifier: &str) -> ModuleResult<String> {
+        self.resolve_specifier(specifier, None)?;
+        Ok(include_str!("../../../../namespace/sockets.ts").to_owned())
+    }
+
+    fn resolve_specifier(&self, specifier: &str, _base: Option<&str>) -> ModuleResult<String> {
+        if self.module_exists(specifier) {
+            Ok(specifier.to_owned())
+        } else {
+            Err(RuntimeError::module_not_found(specifier).boxed())
+        }
+    }
+
+    fn module_exists(&self, specifier: &str) -> bool {
+        specifier == "andromeda:sockets"
+    }
+
+    fn supported_extensions(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+}
 
 impl SocketsExt {
     pub fn new_extension() -> Extension {

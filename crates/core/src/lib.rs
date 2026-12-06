@@ -2,7 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-mod embedded;
 mod error;
 mod error_reporting;
 mod event_loop;
@@ -15,7 +14,6 @@ mod runtime;
 mod sync_resource_table;
 mod task;
 
-pub use embedded::*;
 pub use error::*;
 pub use error_reporting::*;
 pub use event_loop::*;

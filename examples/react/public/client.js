@@ -1,1 +1,0 @@
-import{hydrateRoot as e}from"react-dom/client";import{BoardApp as t,BoardContext as n}from"./components.js";import{jsx as r}from"react/jsx-runtime";const i=document.getElementById(`__INITIAL_DATA__`);const a=document.getElementById(`app`);if(i&&a){const o=JSON.parse(i.textContent||`{}`);e(a,r(n.Provider,{value:{boardName:o.boardName},children:r(t,{initialTasks:o.tasks})}))}

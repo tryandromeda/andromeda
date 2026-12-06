@@ -4,6 +4,7 @@
 
 use crate::config::{AndromedaConfig, ConfigManager};
 use crate::error::{CliResult, read_file_with_context};
+use crate::loader::demo_module_loader;
 use andromeda_core::{
     ErrorReporter, HostData, ImportMap, Runtime, RuntimeConfig, RuntimeError, RuntimeFile,
 };
@@ -18,16 +19,16 @@ use andromeda_runtime::{
 #[allow(clippy::result_large_err)]
 #[hotpath::measure]
 pub fn run(verbose: bool, no_strict: bool, files: Vec<RuntimeFile>) -> CliResult<()> {
-    run_with_config(verbose, no_strict, files, None)
+    run_with_reload(verbose, no_strict, files, false)
 }
 
 #[allow(clippy::result_large_err)]
 #[hotpath::measure]
-pub fn run_with_config(
+pub fn run_with_reload(
     verbose: bool,
     no_strict: bool,
     files: Vec<RuntimeFile>,
-    config_override: Option<AndromedaConfig>,
+    reload: bool,
 ) -> CliResult<()> {
     // Load the nearest config at or above the first file's folder.
     // Import map paths are relative to the config file.
@@ -48,14 +49,14 @@ pub fn run_with_config(
                 .map(|dir| dir.to_path_buf())
         })
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
-    let config = config_override.unwrap_or_else(|| match &found_config {
+    let config = match &found_config {
         Some(path) => ConfigManager::load_config(path).unwrap_or_else(|err| {
             eprintln!("Config file error: {err}");
             eprintln!("   Using default configuration");
             AndromedaConfig::default()
         }),
         None => AndromedaConfig::default(),
-    });
+    };
 
     // Apply CLI overrides to config
     let effective_verbose = verbose || config.runtime.verbose;
@@ -114,8 +115,8 @@ pub fn run_with_config(
             eventloop_handler: recommended_eventloop_handler,
             macro_task_rx,
             import_map,
+            module_loader: Some(demo_module_loader(reload)),
             pre_tick_hook: andromeda_runtime::recommended_pre_tick_hook(),
-            #[cfg(feature = "jsx")]
             jsx_import_source: config.runtime.jsx_import_source.clone(),
         },
         host_data,
@@ -205,7 +206,7 @@ fn apply_file_filters(
     for file in files {
         let file_path = match &file {
             RuntimeFile::Local { path } => path,
-            RuntimeFile::Embedded { path, .. } => path,
+            RuntimeFile::Source { path, .. } => path,
         };
 
         // Check exclude patterns first

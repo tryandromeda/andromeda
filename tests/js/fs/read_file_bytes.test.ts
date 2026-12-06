@@ -1,30 +1,25 @@
-// Binary file reads should return a Uint8Array, not a hex string.
-
 const ops: any = (globalThis as any).__andromeda__;
-const path = "examples/list-app/public/style.css";
+const path = `andromeda-file-read-${Date.now()}-${Math.random()}.bin`;
+const expected = Uint8Array.from({ length: 8193 }, (_, index) => index % 256);
 
-const asyncRaw = await ops.fs_op("readFile", path);
-if (!(asyncRaw instanceof Uint8Array)) {
-  throw new Error("fs_op readFile must resolve with Uint8Array");
-}
+await Andromeda.writeFile(path, expected);
+try {
+  const asyncRaw = await ops.fs_op("readFile", path);
+  const syncRaw = ops.fs_op_sync("readFile", path);
+  const publicBytes = await Andromeda.readFile(path);
 
-const syncRaw = ops.fs_op_sync("readFile", path);
-if (!(syncRaw instanceof Uint8Array)) {
-  throw new Error("fs_op_sync readFile must return Uint8Array");
-}
-
-const publicBytes = await Andromeda.readFile(path);
-if (
-  publicBytes.length !== asyncRaw.length ||
-  publicBytes.length !== syncRaw.length
-) {
-  throw new Error("native and public file-read lengths differ");
-}
-
-for (const i of [0, 1, 4095, 4096, publicBytes.length - 1]) {
-  if (publicBytes[i] !== asyncRaw[i] || publicBytes[i] !== syncRaw[i]) {
-    throw new Error(`file-read byte ${i} mismatch`);
+  for (const result of [asyncRaw, syncRaw, publicBytes]) {
+    if (!(result instanceof Uint8Array) || result.length !== expected.length) {
+      throw new Error("file reads must return the complete Uint8Array");
+    }
+    for (const index of [0, 1, 4095, 4096, expected.length - 1]) {
+      if (result[index] !== expected[index]) {
+        throw new Error(`file-read byte ${index} mismatch`);
+      }
+    }
   }
+} finally {
+  await Andromeda.remove(path);
 }
 
 console.log("read_file_bytes.test: all checks passed");

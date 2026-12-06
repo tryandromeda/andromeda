@@ -967,10 +967,10 @@ const Andromeda = {
    * The arguments passed to the script: everything after its path on
    * `andromeda run`.
    */
-  args: __andromeda__.internal_get_cli_args(),
+  args: __andromeda__.internal_get_cli_args?.(),
 
   /** The Andromeda runtime version from Cargo.toml. */
-  version: __andromeda__.internal_get_version() as string,
+  version: __andromeda__.internal_get_version?.() as string | undefined,
 
   /** Locate the executable running this process. */
   execPath(): string {
@@ -2071,7 +2071,7 @@ const Andromeda = {
  * console.log(`Hello, ${name}!`);
  * ```
  */
-function prompt(message: string): string {
+function promptTerminal(message: string): string {
   __andromeda__.internal_print(message + ": ");
   return Andromeda.stdin.readLine();
 }
@@ -2086,7 +2086,7 @@ function prompt(message: string): string {
  * }
  * ```
  */
-function confirm(message: string): boolean {
+function confirmTerminal(message: string): boolean {
   __andromeda__.internal_print(message + " [y/N]: ");
   const response = Andromeda.stdin.readLine();
   return response.includes("y");
@@ -2095,7 +2095,7 @@ function confirm(message: string): boolean {
 /**
  * The `alert` function displays a message to the user and waits for the user to hit enter.
  */
-function alert(message: string) {
+function alertTerminal(message: string) {
   __andromeda__.internal_print(message + " [Enter]");
   Andromeda.stdin.readLine();
 }
@@ -2105,7 +2105,7 @@ function alert(message: string) {
  * each representing a binary byte with values 0x00 to 0xFF respectively, and converts it to its base64 representation,
  * which it returns.
  */
-function btoa(input: string): string {
+function encodeBase64(input: string): string {
   return __andromeda__.internal_btoa(input);
 }
 
@@ -2115,7 +2115,7 @@ function btoa(input: string): string {
  * each representing a binary byte with values 0x00 to 0xFF respectively,
  * corresponding to that binary data.
  */
-function atob(input: string): string {
+function decodeBase64(input: string): string {
   return __andromeda__.internal_atob(input);
 }
 
@@ -2123,7 +2123,7 @@ function atob(input: string): string {
  * Implementation of encodeURIComponent/decodeURIComponent and encodeURI/decodeURI
  * provided here so they are available as builtins to user scripts.
  */
-function encodeURIComponent(input: string): string {
+function encodeUriComponent(input: string): string {
   const encoder = new TextEncoder();
   const bytes = encoder.encode(String(input));
   let out = "";
@@ -2145,7 +2145,7 @@ function encodeURIComponent(input: string): string {
   return out;
 }
 
-function decodeURIComponent(input: string): string {
+function decodeUriComponent(input: string): string {
   const s = String(input);
   const bytes: number[] = [];
   for (let i = 0; i < s.length; i++) {
@@ -2165,9 +2165,9 @@ function decodeURIComponent(input: string): string {
   return decoder.decode(new Uint8Array(bytes));
 }
 
-function encodeURI(input: string): string {
+function encodeUri(input: string): string {
   // Preserve reserved URI delimiters rather than encoding them as component data.
-  return encodeURIComponent(input)
+  return encodeUriComponent(input)
     .replace(/%3B/g, ";")
     .replace(/%2C/g, ",")
     .replace(/%2F/g, "/")
@@ -2180,11 +2180,59 @@ function encodeURI(input: string): string {
     .replace(/%24/g, "$");
 }
 
-function decodeURI(input: string): string {
-  return decodeURIComponent(input);
+function decodeUri(input: string): string {
+  return decodeUriComponent(input);
 }
 
-// Export Andromeda globally
+for (const [available, properties] of [
+  [__andromeda__.internal_get_cli_args, [
+    "args", "version", "execPath", "cwd", "exit", "env", "addSignalListener",
+    "removeSignalListener",
+  ]],
+  [__andromeda__.fs_op || __andromeda__.internal_read_text_file, [
+    "readTextFileSync", "readTextFile", "writeTextFileSync", "writeTextFile",
+    "readFileSync", "readFile", "writeFileSync", "writeFile", "copyFileSync", "copyFile",
+    "existsSync", "exists", "removeAllSync", "removeAll", "mkdirAllSync", "mkdirAll",
+  ]],
+  [__andromeda__.fs_op, [
+    "openSync", "open", "createSync", "create", "removeSync", "remove", "renameSync",
+    "rename", "truncateSync", "truncate", "chmodSync", "chmod", "utimeSync", "utime",
+    "symlinkSync", "symlink", "readLinkSync", "readLink", "realPathSync", "realPath",
+    "mkdirSync", "mkdir", "readDirSync", "readDir", "statSync", "stat", "lstatSync", "lstat",
+    "SeekMode", "FsFile",
+  ]],
+  [__andromeda__.internal_sleep, ["sleep"]],
+  [__andromeda__.internal_read_line && __andromeda__.tty_stdin_read, [
+    "stdin", "stdout", "stderr", "consoleSize",
+  ]],
+  [__andromeda__.cron, ["cron"]],
+  [__andromeda__.internal_command_spawn, ["Command"]],
+  [__andromeda__.socket_connect, ["connect", "connectTls", "startTls", "listen"]],
+  [globalThis.__andromeda_http_serve, ["serve", "upgradeWebSocket"]],
+  [globalThis.__andromeda_window_class, ["Window", "createWindow"]],
+] as const) {
+  if (!available) {
+    for (const property of properties) {
+      Reflect.deleteProperty(Andromeda, property);
+    }
+  }
+}
+
+if (Andromeda.stdin && __andromeda__.internal_print) {
+  Object.assign(globalThis, { prompt: promptTerminal, confirm: confirmTerminal, alert: alertTerminal });
+}
+if (__andromeda__.internal_btoa && __andromeda__.internal_atob) {
+  Object.assign(globalThis, { btoa: encodeBase64, atob: decodeBase64 });
+}
+if (typeof TextEncoder === "function" && typeof TextDecoder === "function") {
+  Object.assign(globalThis, {
+    encodeURIComponent: encodeUriComponent,
+    decodeURIComponent: decodeUriComponent,
+    encodeURI: encodeUri,
+    decodeURI: decodeUri,
+  });
+}
+
 Object.defineProperty(globalThis, "Andromeda", {
   value: Andromeda,
   writable: false,

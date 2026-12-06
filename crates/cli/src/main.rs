@@ -5,33 +5,24 @@
 use andromeda_core::RuntimeFile;
 use clap::{CommandFactory, Parser as ClapParser, Subcommand};
 use clap_complete::{Shell, generate};
-use libsui::find_section;
 use std::io;
 use std::path::PathBuf;
 
-mod bundle;
-use bundle::{bundle, bundle_production};
-mod compile;
-use compile::{ANDROMEDA_CONFIG_SECTION, ANDROMEDA_JS_CODE_SECTION, EmbeddedConfig, compile};
-mod repl;
-use repl::run_repl_with_config;
-mod run;
-mod styles;
-use run::run;
-mod error;
-use error::{CliResult, init_error_reporting, print_error};
-mod config;
-mod task;
+use andromeda::{
+    config::{AndromedaConfig, ConfigFormat, ConfigManager},
+    error::{self, CliResult, init_error_reporting, print_error},
+    repl::run_repl_with_config,
+    run, styles,
+};
+
 mod upgrade;
-use config::{AndromedaConfig, ConfigFormat, ConfigManager};
-use task::run_task;
 
 /// A JavaScript runtime
 #[derive(Debug, ClapParser)]
 #[command(name = "andromeda")]
 #[command(
-    about = "The coolest JavaScript Runtime",
-    long_about = "JS/TS Runtime in rust powered by Nova with no transpilation needed.",
+    about = "Andromeda reference CLI",
+    long_about = "Run JavaScript and TypeScript with a reference profile of Andromeda extensions.",
     version = env!("CARGO_PKG_VERSION"),
     author = "Andromeda Team",
 )]
@@ -51,14 +42,6 @@ enum Command {
         #[arg(short, long)]
         no_strict: bool,
 
-        /// Run an HTTP-serving script in parallel across N OS threads.
-        /// When set, `Andromeda.serve(handler)` inside the script will
-        /// spawn (N - 1) additional Worker instances and all instances
-        /// bind the same port via SO_REUSEPORT. If passed without a
-        /// value, defaults to the number of available CPUs.
-        #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "0")]
-        parallel: Option<usize>,
-
         /// Download remote (http/https) modules again instead of using the
         /// cached copies.
         #[arg(long)]
@@ -71,25 +54,6 @@ enum Command {
         /// Additional arguments (ignored by CLI, passed to Andromeda runtime)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
-    },
-
-    /// Compiles a js file into a single-file executable
-    Compile {
-        // The path of the file to compile the executable for
-        #[arg(required = true)]
-        path: PathBuf,
-
-        // The output binary location
-        #[arg(required = true)]
-        out: PathBuf,
-
-        /// Enable verbose output in the compiled binary
-        #[arg(short, long)]
-        verbose: bool,
-
-        /// Disable strict mode in the compiled binary
-        #[arg(short = 's', long)]
-        no_strict: bool,
     },
 
     /// Start an interactive REPL (Read-Eval-Print Loop)
@@ -126,35 +90,6 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Bundle and minify a JavaScript/TypeScript file
-    Bundle {
-        /// The input file to bundle
-        #[arg(required = true)]
-        input: PathBuf,
-
-        /// The output file to write the bundled code
-        #[arg(required = true)]
-        output: PathBuf,
-
-        /// Build a module graph and a content-hashed entry manifest
-        #[arg(long)]
-        production: bool,
-
-        /// URL prefix for production assets
-        #[arg(long, default_value = "/assets", requires = "production")]
-        public_path: String,
-
-        /// Add a named module entry point
-        #[arg(long = "entry", value_name = "NAME=SPECIFIER", requires = "production")]
-        entries: Vec<String>,
-    },
-
-    /// Run tasks defined in configuration
-    Task {
-        /// The task name to run. If not provided, lists all available tasks
-        task_name: Option<String>,
-    },
-
     /// Configuration file management
     Config {
         #[command(subcommand)]
@@ -234,68 +169,6 @@ fn run_main() -> CliResult<()> {
         })?;
     let _tokio_guard = rt.enter();
 
-    // Check if this is currently a single-file executable
-    if let Ok(Some(js)) = find_section(ANDROMEDA_JS_CODE_SECTION) {
-        // A packed program: its config and every module it imports.
-        if let Some(program) = andromeda_core::EmbeddedProgram::unpack(js) {
-            let embedded = serde_json::from_slice::<EmbeddedConfig>(&program.config).ok();
-            let (verbose, no_strict) = embedded
-                .as_ref()
-                .map(|config| (config.verbose, config.no_strict))
-                .unwrap_or((false, false));
-            let entry = program.entry.clone();
-            andromeda_core::set_embedded_modules(program.modules);
-            let content = andromeda_core::embedded_module(&entry)
-                .unwrap_or("")
-                .as_bytes();
-            // The program's own settings, not some andromeda.json wherever
-            // the binary happens to be run.
-            let mut config = config::AndromedaConfig::default();
-            if let Some(embedded) = embedded {
-                if let Some(import_map) = embedded.import_map {
-                    config.imports = import_map.imports;
-                    config.scopes = import_map.scopes;
-                    config.integrity = import_map.integrity;
-                }
-                config.runtime.jsx_import_source = embedded.jsx_import_source;
-            }
-            return run::run_with_config(
-                verbose,
-                no_strict,
-                vec![RuntimeFile::Embedded {
-                    path: entry,
-                    content,
-                }],
-                Some(config),
-            );
-        }
-        // An older binary: the source alone, and maybe a config section.
-        let (verbose, no_strict) = match find_section(ANDROMEDA_CONFIG_SECTION) {
-            Ok(Some(config_bytes)) => {
-                match serde_json::from_slice::<EmbeddedConfig>(config_bytes) {
-                    Ok(config) => (config.verbose, config.no_strict),
-                    Err(_) => {
-                        // If config is corrupted or in old format, use defaults
-                        (false, false)
-                    }
-                }
-            }
-            _ => {
-                // No config section found (old binary format), use defaults
-                (false, false)
-            }
-        };
-
-        return run(
-            verbose,
-            no_strict,
-            vec![RuntimeFile::Embedded {
-                path: String::from("internal"),
-                content: js,
-            }],
-        );
-    }
-
     use std::env;
     let mut raw_args: Vec<String> = env::args().collect();
 
@@ -319,7 +192,6 @@ fn run_main() -> CliResult<()> {
             command: Command::Run {
                 verbose: false,
                 no_strict: false,
-                parallel: None,
                 reload: false,
                 path,
                 args,
@@ -334,66 +206,13 @@ fn run_main() -> CliResult<()> {
             Command::Run {
                 verbose,
                 no_strict,
-                parallel,
                 reload,
                 path,
                 args,
             } => {
                 andromeda_runtime::set_script_args(args);
-                if reload {
-                    // SAFETY: as for ANDROMEDA_JOBS below, set before the
-                    // runtime (or any other thread) starts.
-                    unsafe {
-                        std::env::set_var("ANDROMEDA_RELOAD", "1");
-                    }
-                }
-                if let Some(n) = parallel {
-                    let resolved = if n == 0 {
-                        std::thread::available_parallelism()
-                            .map(|p| p.get())
-                            .unwrap_or(1)
-                    } else {
-                        n
-                    };
-                    // Surface to JS via env. `Andromeda.serve(...)` reads
-                    // this as a default for the `parallel` option.
-                    // SAFETY only set before the runtime starts; no
-                    // other thread reads env at this point.
-                    unsafe {
-                        std::env::set_var("ANDROMEDA_JOBS", resolved.to_string());
-                    }
-                }
                 let runtime_file = RuntimeFile::Local { path };
-                run::run(verbose, no_strict, vec![runtime_file])
-            }
-            Command::Compile {
-                path,
-                out,
-                verbose,
-                no_strict,
-            } => {
-                compile(out.as_path(), path.as_path(), verbose, no_strict).map_err(|e| {
-                    error::CliError::compile_error(
-                        format!("Compilation failed: {e}"),
-                        path.clone(),
-                        out.clone(),
-                        Some(e),
-                    )
-                })?;
-                let mut config_info = Vec::new();
-                if verbose {
-                    config_info.push("verbose mode enabled");
-                }
-                if no_strict {
-                    config_info.push("strict mode disabled");
-                }
-                let config_str = if !config_info.is_empty() {
-                    format!(" ({})", config_info.join(", "))
-                } else {
-                    String::new()
-                };
-                println!("Created output binary at {out:?}{config_str}");
-                Ok(())
+                run::run_with_reload(verbose, no_strict, vec![runtime_file], reload)
             }
             Command::Repl {
                 expose_internals,
@@ -414,22 +233,6 @@ fn run_main() -> CliResult<()> {
                 version,
                 dry_run,
             } => upgrade::run_upgrade(force, version, dry_run),
-            Command::Bundle {
-                input,
-                output,
-                production,
-                public_path,
-                entries,
-            } => {
-                if production {
-                    bundle_production(&input, &output, &public_path, &entries)?;
-                } else {
-                    bundle(input.to_str().unwrap(), output.to_str().unwrap())?;
-                }
-                println!("Bundled and minified to {output:?}");
-                Ok(())
-            }
-            Command::Task { task_name } => run_task(task_name).map_err(|e| *e),
             Command::Config { action } => handle_config_command(action),
         }
     })();

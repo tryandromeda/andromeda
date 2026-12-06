@@ -174,7 +174,7 @@ pub trait ModuleLoader: Send + Sync {
     /// Load a module from a specifier
     fn load_module(&self, specifier: &str) -> ModuleResult<String>;
 
-    /// Resolve a module specifier relative to a base path
+    /// Resolve an import to a stable identity within a runtime.
     fn resolve_specifier(&self, specifier: &str, base: Option<&str>) -> ModuleResult<String>;
 
     /// Check if a module exists
@@ -195,7 +195,7 @@ impl FileSystemModuleLoader {
     pub fn new(base_path: impl Into<PathBuf>) -> Self {
         Self {
             base_path: base_path.into(),
-            extensions: vec!["ts", "js", "mjs", "json"],
+            extensions: vec!["ts", "js", "mjs", "json", "mts", "tsx", "jsx"],
             cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -203,7 +203,7 @@ impl FileSystemModuleLoader {
     pub fn new_with_cache_size(base_path: impl Into<PathBuf>, cache_size: usize) -> Self {
         Self {
             base_path: base_path.into(),
-            extensions: vec!["ts", "js", "mjs", "json"],
+            extensions: vec!["ts", "js", "mjs", "json", "mts", "tsx", "jsx"],
             cache: Arc::new(Mutex::new(HashMap::with_capacity(cache_size))),
         }
     }
@@ -227,7 +227,7 @@ impl FileSystemModuleLoader {
     /// Resolve file with extension fallbacks
     fn resolve_with_extensions(&self, path: &Path) -> Option<PathBuf> {
         // Try exact path first
-        if path.exists() {
+        if path.is_file() {
             return Some(path.to_path_buf());
         }
 
@@ -255,7 +255,7 @@ impl FileSystemModuleLoader {
 
 impl ModuleLoader for FileSystemModuleLoader {
     fn load_module(&self, specifier: &str) -> ModuleResult<String> {
-        let path = self.base_path.join(specifier);
+        let path = self.base_path.join(file_specifier_path(specifier)?);
         let resolved_path = self
             .resolve_with_extensions(&path)
             .ok_or_else(|| RuntimeError::module_not_found(specifier).boxed())?;
@@ -291,44 +291,86 @@ impl ModuleLoader for FileSystemModuleLoader {
     }
 
     fn resolve_specifier(&self, specifier: &str, base: Option<&str>) -> ModuleResult<String> {
+        let specifier_path = file_specifier_path(specifier)?;
         let path = if specifier.starts_with("./") || specifier.starts_with("../") {
-            // Relative import
-            if let Some(base) = base {
-                let base_path = Path::new(base).parent().unwrap_or(Path::new("."));
-                base_path.join(specifier)
-            } else {
-                PathBuf::from(specifier)
-            }
-        } else if specifier.starts_with('/') {
-            // Absolute path
-            PathBuf::from(specifier)
+            let base_path = base.map(file_specifier_path).transpose()?;
+            base_path
+                .as_deref()
+                .and_then(Path::parent)
+                .unwrap_or(&self.base_path)
+                .join(specifier_path)
         } else {
-            self.base_path.join(specifier)
+            self.base_path.join(specifier_path)
         };
-
-        // Normalize the path
-        let normalized = path.canonicalize().or_else(|_| {
-            // If canonicalize fails, try with extensions
-            self.resolve_with_extensions(&path).ok_or_else(|| {
-                RuntimeError::module_resolution_error(format!(
-                    "Cannot resolve path: {}",
-                    path.display()
-                ))
-                .boxed()
-            })
-        })?;
+        let resolved = self
+            .resolve_with_extensions(&path)
+            .ok_or_else(|| RuntimeError::module_not_found(specifier).boxed())?;
+        let normalized = resolved.canonicalize().unwrap_or(resolved);
 
         Ok(normalized.to_string_lossy().to_string())
     }
 
     fn module_exists(&self, specifier: &str) -> bool {
-        let path = self.base_path.join(specifier);
-        self.resolve_with_extensions(&path).is_some()
+        file_specifier_path(specifier).is_ok_and(|path| {
+            self.resolve_with_extensions(&self.base_path.join(path))
+                .is_some()
+        })
     }
 
     fn supported_extensions(&self) -> Vec<&'static str> {
         self.extensions.clone()
     }
+}
+
+fn module_url(specifier: &str) -> Option<url::Url> {
+    if Path::new(specifier).is_absolute() {
+        return None;
+    }
+    url::Url::parse(specifier).ok()
+}
+
+fn file_specifier_path(specifier: &str) -> ModuleResult<PathBuf> {
+    match module_url(specifier) {
+        Some(url) if url.scheme() == "file" => url
+            .to_file_path()
+            .map_err(|_| RuntimeError::module_not_found(specifier).boxed()),
+        Some(_) => Err(RuntimeError::module_not_found(specifier).boxed()),
+        None => Ok(PathBuf::from(specifier)),
+    }
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => continue,
+            Component::ParentDir
+                if matches!(
+                    normalized.components().next_back(),
+                    Some(Component::Normal(_))
+                ) =>
+            {
+                normalized.pop();
+            }
+            Component::ParentDir if normalized.has_root() => continue,
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized
+}
+
+pub(crate) fn absolute_referrer(referrer: &Path) -> String {
+    let text = referrer.to_string_lossy();
+    if module_url(&text).is_some() {
+        return text.into_owned();
+    }
+    let absolute = if referrer.is_absolute() {
+        referrer.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(referrer)
+    };
+    normalize_path(&absolute).to_string_lossy().into_owned()
 }
 
 /// HTTP-based module loader
@@ -362,6 +404,9 @@ impl Default for HttpModuleLoader {
 #[hotpath::measure_all]
 impl ModuleLoader for HttpModuleLoader {
     fn load_module(&self, specifier: &str) -> ModuleResult<String> {
+        if !self.module_exists(specifier) {
+            return Err(RuntimeError::module_not_found(specifier).boxed());
+        }
         // Check cache first
         {
             let cache = self.cache.lock().unwrap();
@@ -398,7 +443,7 @@ impl ModuleLoader for HttpModuleLoader {
     fn resolve_specifier(&self, specifier: &str, base: Option<&str>) -> ModuleResult<String> {
         if specifier.starts_with("http://") || specifier.starts_with("https://") {
             Ok(specifier.to_string())
-        } else if let Some(base) = base {
+        } else if let Some(base) = base.filter(|_| module_url(specifier).is_none()) {
             // Resolve relative to base URL
             if base.starts_with("http://") || base.starts_with("https://") {
                 let base_url = url::Url::parse(base).map_err(|e| {
@@ -464,8 +509,8 @@ impl CompositeModuleLoader {
 
     pub fn default_loaders() -> Self {
         let mut composite = Self::new();
-        composite.add_loader(Box::new(FileSystemModuleLoader::new(".")));
         composite.add_loader(Box::new(HttpModuleLoader::new()));
+        composite.add_loader(Box::new(FileSystemModuleLoader::new(".")));
         composite
     }
 
@@ -579,7 +624,7 @@ impl ImportMap {
             {
                 return value.to_string();
             }
-            let joined = crate::embedded::normalize_path(&base_dir.join(value));
+            let joined = normalize_path(&base_dir.join(value));
             let mut out = Self::normalize_match_key(&joined.to_string_lossy());
             if value.ends_with('/') && !out.ends_with('/') {
                 out.push('/');
@@ -692,6 +737,29 @@ impl ImportMap {
         self.lookup_all(resolved, base_url)
     }
 
+    pub(crate) fn map_specifier(&self, specifier: &str, base: &str) -> Option<String> {
+        if let Some(mapped) = self.resolve_specifier(specifier, Some(base)) {
+            return Some(mapped);
+        }
+        let resolved = if let Some(url) = module_url(specifier) {
+            if url.scheme() == "file" {
+                url.to_file_path().ok()?.to_string_lossy().into_owned()
+            } else {
+                url.into()
+            }
+        } else if let Some(url) = module_url(base).filter(|url| !url.cannot_be_a_base()) {
+            url.join(specifier).ok()?.into()
+        } else if Path::new(specifier).is_absolute() {
+            absolute_referrer(Path::new(specifier))
+        } else if specifier.starts_with("./") || specifier.starts_with("../") {
+            let directory = Path::new(base).parent()?;
+            absolute_referrer(&directory.join(specifier))
+        } else {
+            return None;
+        };
+        self.remap_resolved(&resolved, Some(base))
+    }
+
     /// Merge another import map into this one
     pub fn merge(&mut self, other: ImportMap) {
         // Merge global imports
@@ -759,15 +827,10 @@ impl ModuleLoader for ImportMapModuleLoader {
     }
 
     fn resolve_specifier(&self, specifier: &str, base: Option<&str>) -> ModuleResult<String> {
-        // Try import map resolution first
-        if let Some(mapped_specifier) = self.import_map.resolve_specifier(specifier, base) {
-            // Use the mapped specifier
-            return self
-                .fallback_loader
-                .resolve_specifier(&mapped_specifier, base);
+        let referrer = base.unwrap_or(&self.base_url);
+        if let Some(mapped) = self.import_map.map_specifier(specifier, referrer) {
+            return self.fallback_loader.resolve_specifier(&mapped, None);
         }
-
-        // Fall back to standard resolution
         self.fallback_loader.resolve_specifier(specifier, base)
     }
 

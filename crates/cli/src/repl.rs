@@ -4,6 +4,7 @@
 
 use crate::config::{AndromedaConfig, ConfigManager};
 use crate::error::{CliError, CliResult, print_error};
+use crate::loader::demo_module_loader;
 use crate::repl::highlighter::JsHighlighter;
 use crate::repl::prompt::ReplPrompt;
 use crate::repl::validator::JsValidator;
@@ -60,7 +61,7 @@ pub fn run_repl_with_config(
     let (_macro_task_tx, _macro_task_rx) = mpsc::channel();
     let host_data = HostData::new(_macro_task_tx);
 
-    let host_hooks = RuntimeHostHooks::new(host_data);
+    let host_hooks = RuntimeHostHooks::new(host_data).with_module_loader(demo_module_loader(false));
     let host_hooks: &RuntimeHostHooks<RuntimeMacroTask> = &*Box::leak(Box::new(host_hooks));
 
     let mut agent = GcAgent::new(

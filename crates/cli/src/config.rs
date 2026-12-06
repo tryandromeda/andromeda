@@ -12,13 +12,6 @@ use std::path::{Path, PathBuf};
 pub struct AndromedaConfig {
     /// Runtime configuration
     pub runtime: RuntimeConfig,
-    /// Default formatting configuration
-    pub format: FormatConfig,
-    /// Linting configuration
-    pub lint: LintConfig,
-    /// Task definitions
-    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
-    pub tasks: std::collections::HashMap<String, TaskDefinition>,
     /// Direct module specifier mappings (Web Import Maps spec)
     #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub imports: std::collections::HashMap<String, String>,
@@ -63,146 +56,8 @@ pub struct RuntimeConfig {
     pub exclude: Vec<String>,
     /// Runtime timeout in milliseconds
     pub timeout: Option<u64>,
-    /// Module the automatic JSX runtime imports from (`"react"` means `react/jsx-runtime`).
-    /// Defaults to a built-in runtime; pair it with an `imports` entry for a real package.
+    /// Module prefix for automatic JSX imports, such as `react` for `react/jsx-runtime`.
     pub jsx_import_source: Option<String>,
-}
-
-/// Code formatting configuration
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct FormatConfig {
-    /// Line width for formatting
-    pub line_width: u32,
-    /// Use tabs instead of spaces
-    pub use_tabs: bool,
-    /// Tab width
-    pub tab_width: u32,
-    /// Trailing commas
-    pub trailing_comma: bool,
-    /// Semicolons preference
-    pub semicolons: bool,
-    /// Single quotes preference
-    pub single_quotes: bool,
-    /// Files or directories to include
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub include: Vec<String>,
-    /// Files or directories to exclude
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub exclude: Vec<String>,
-}
-
-/// Linting configuration
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct LintConfig {
-    /// Enable linting
-    pub enabled: bool,
-    /// Lint rules to enable
-    pub rules: Vec<String>,
-    /// Lint rules to disable
-    pub disabled_rules: Vec<String>,
-    /// Maximum number of warnings before error
-    pub max_warnings: Option<u32>,
-    /// Files or directories to include
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub include: Vec<String>,
-    /// Files or directories to exclude
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub exclude: Vec<String>,
-}
-
-/// Task definition configuration
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(untagged)]
-pub enum TaskDefinition {
-    /// Simple string command
-    Simple(String),
-    /// Complex task definition
-    Complex {
-        /// Description of the task
-        description: Option<String>,
-        /// Command to execute
-        command: String,
-        /// Dependencies that must run before this task
-        #[serde(default)]
-        dependencies: Vec<String>,
-        /// Working directory for the task
-        cwd: Option<String>,
-        /// Environment variables for the task
-        #[serde(default)]
-        env: std::collections::HashMap<String, String>,
-    },
-}
-
-impl TaskDefinition {
-    /// Get the command string for this task
-    pub fn command(&self) -> &str {
-        match self {
-            TaskDefinition::Simple(cmd) => cmd,
-            TaskDefinition::Complex { command, .. } => command,
-        }
-    }
-
-    /// Get the description for this task
-    pub fn description(&self) -> Option<&str> {
-        match self {
-            TaskDefinition::Simple(_) => None,
-            TaskDefinition::Complex { description, .. } => description.as_deref(),
-        }
-    }
-
-    /// Get the dependencies for this task
-    pub fn dependencies(&self) -> &[String] {
-        match self {
-            TaskDefinition::Simple(_) => &[],
-            TaskDefinition::Complex { dependencies, .. } => dependencies,
-        }
-    }
-
-    /// Get the working directory for this task
-    pub fn cwd(&self) -> Option<&str> {
-        match self {
-            TaskDefinition::Simple(_) => None,
-            TaskDefinition::Complex { cwd, .. } => cwd.as_deref(),
-        }
-    }
-
-    /// Get the environment variables for this task
-    pub fn env(&self) -> std::collections::HashMap<String, String> {
-        match self {
-            TaskDefinition::Simple(_) => std::collections::HashMap::new(),
-            TaskDefinition::Complex { env, .. } => env.clone(),
-        }
-    }
-}
-
-impl Default for FormatConfig {
-    fn default() -> Self {
-        Self {
-            line_width: 80,
-            use_tabs: false,
-            tab_width: 2,
-            trailing_comma: false,
-            semicolons: true,
-            single_quotes: false,
-            include: Vec::new(),
-            exclude: Vec::new(),
-        }
-    }
-}
-
-impl Default for LintConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            rules: Vec::new(),
-            disabled_rules: Vec::new(),
-            max_warnings: None,
-            include: Vec::new(),
-            exclude: Vec::new(),
-        }
-    }
 }
 
 /// Configuration file formats
@@ -423,34 +278,6 @@ impl ConfigManager {
         {
             return Err(CliError::config_error(
                 "Runtime timeout cannot be zero".to_string(),
-                None,
-                None::<std::io::Error>,
-            ));
-        }
-
-        // Validate format configuration
-        if config.format.line_width < 20 || config.format.line_width > 500 {
-            return Err(CliError::config_error(
-                "Format line width must be between 20 and 500".to_string(),
-                None,
-                None::<std::io::Error>,
-            ));
-        }
-
-        if config.format.tab_width == 0 || config.format.tab_width > 16 {
-            return Err(CliError::config_error(
-                "Tab width must be between 1 and 16".to_string(),
-                None,
-                None::<std::io::Error>,
-            ));
-        }
-
-        // Validate lint configuration
-        if let Some(max_warnings) = config.lint.max_warnings
-            && max_warnings == 0
-        {
-            return Err(CliError::config_error(
-                "Maximum warnings cannot be zero".to_string(),
                 None,
                 None::<std::io::Error>,
             ));

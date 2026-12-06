@@ -472,19 +472,15 @@ async function serve(
   const hostname = options.hostname ?? DEFAULT_HOSTNAME;
   const port = options.port ?? DEFAULT_PORT;
 
-  const isWorker = __andromeda__.op_worker_is_worker() as unknown as boolean;
-  let parallel = options.parallel ?? 1;
-  if (!isWorker && parallel === 1) {
-    const fromEnv = Andromeda.env.get("ANDROMEDA_JOBS");
-    const parsed = fromEnv ? parseInt(fromEnv, 10) : NaN;
-    if (Number.isFinite(parsed) && parsed >= 2) {
-      parallel = parsed;
-    }
-  }
+  const isWorker = __andromeda__.op_worker_is_worker?.() as unknown as boolean;
+  const parallel = options.parallel ?? 1;
 
   const useReusePort = parallel > 1 || options.reusePort === true || isWorker;
 
   if (!isWorker && parallel > 1) {
+    if (typeof Worker !== "function") {
+      throw new Error("Parallel serving requires the Worker extension");
+    }
     if (!options.entry) {
       throw new Error(
         "Andromeda.serve({ parallel }) requires an `entry` URL. " +

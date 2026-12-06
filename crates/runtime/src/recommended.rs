@@ -2,7 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use andromeda_core::{Extension, HostData, PreTickHook};
+use std::sync::Arc;
+
+use andromeda_core::{CompositeModuleLoader, Extension, HostData, PreTickHook};
 use nova_vm::{
     ecmascript::{
         GcAgent, PromiseCapability, RealmRoot, String as NovaString, Value, uint8_array_from_slice,
@@ -13,7 +15,7 @@ use nova_vm::{
 use crate::{
     CommandExt, ConsoleExt, CronExt, FetchExt, FfiExt, FileExt, NetExt, ProcessExt,
     RuntimeMacroTask, SocketsExt, StreamsExt, TimeExt, TlsExt, TtyExt, URLExt, WebExt, WebIDLExt,
-    WebLocksExt, WorkersExt,
+    WebLocksExt, WorkerProfile, WorkersExt,
 };
 
 #[cfg(not(feature = "virtualfs"))]
@@ -21,37 +23,45 @@ use crate::FsExt;
 #[cfg(feature = "virtualfs")]
 use crate::VirtualFsExt;
 
-#[hotpath::measure]
-pub fn recommended_extensions() -> Vec<Extension> {
+pub fn web_extensions() -> Vec<Extension> {
     vec![
         WebIDLExt::new_extension(),
-        #[cfg(not(feature = "virtualfs"))]
-        FsExt::new_extension(),
-        #[cfg(feature = "virtualfs")]
-        VirtualFsExt::new_extension(),
         ConsoleExt::new_extension(),
         TimeExt::new_extension(),
-        CronExt::new_extension(),
-        ProcessExt::new_extension(),
-        CommandExt::new_extension(),
         URLExt::new_extension(),
         WebExt::new_extension(),
         WebLocksExt::new_extension(),
         FileExt::new_extension(),
-        WorkersExt::new_extension(),
         FetchExt::new_extension(),
         NetExt::new_extension(),
         SocketsExt::new_extension(),
         StreamsExt::new_extension(),
         TlsExt::new_extension(),
+    ]
+}
+
+#[hotpath::measure]
+pub fn recommended_extensions() -> Vec<Extension> {
+    demo_extensions(true)
+}
+
+fn demo_extensions(include_window: bool) -> Vec<Extension> {
+    let mut extensions = web_extensions();
+    extensions.extend([
+        #[cfg(not(feature = "virtualfs"))]
+        FsExt::new_extension(),
+        #[cfg(feature = "virtualfs")]
+        VirtualFsExt::new_extension(),
+        CronExt::new_extension(),
+        ProcessExt::new_extension(),
+        CommandExt::new_extension(),
+        WorkersExt::new_extension(demo_worker_profile),
         TtyExt::new_extension(),
         FfiExt::new_extension(),
         #[cfg(feature = "serve")]
         crate::ServeExt::new_extension(),
         #[cfg(feature = "canvas")]
         crate::CanvasExt::new_extension(),
-        #[cfg(feature = "window")]
-        crate::WindowExt::new_extension(),
         #[cfg(feature = "crypto")]
         crate::CryptoExt::new_extension(),
         #[cfg(feature = "storage")]
@@ -60,7 +70,23 @@ pub fn recommended_extensions() -> Vec<Extension> {
         crate::SqliteExt::new_extension(),
         #[cfg(feature = "storage")]
         crate::CacheStorageExt::new_extension(),
-    ]
+    ]);
+    if include_window {
+        #[cfg(feature = "window")]
+        extensions.push(crate::WindowExt::new_extension());
+    }
+    extensions
+}
+
+fn demo_worker_profile() -> WorkerProfile {
+    let mut loader = CompositeModuleLoader::default_loaders();
+    loader.add_loader(Box::new(SocketsExt));
+    WorkerProfile {
+        extensions: demo_extensions(false),
+        builtins: recommended_builtins(),
+        module_loader: Some(Arc::new(loader)),
+        jsx_import_source: None,
+    }
 }
 
 pub fn recommended_builtins() -> Vec<&'static str> {

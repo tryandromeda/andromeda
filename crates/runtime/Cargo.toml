@@ -8,13 +8,14 @@ publish = true
 readme = "../../README.md"
 
 [features]
-default = ["typescript", "jsx"]
-canvas = ["dep:wgpu", "dep:image", "dep:lru", "dep:cosmic-text", "dep:swash"]
-crypto = ["dep:ring", "dep:rand", "dep:aes", "dep:x25519-dalek", "dep:p256"]
-storage = ["dep:rusqlite"]
+default = []
+extensions = ["typescript"]
+canvas = ["extensions", "dep:wgpu", "dep:image", "dep:lru", "dep:cosmic-text", "dep:swash"]
+crypto = ["extensions", "dep:ring", "dep:rand", "dep:aes", "dep:x25519-dalek", "dep:p256"]
+storage = ["extensions", "dep:rusqlite"]
 virtualfs = ["storage"]
-serve = []
-window = ["dep:winit", "dep:raw-window-handle", "dep:wgpu"]
+serve = ["extensions"]
+window = ["extensions", "dep:winit", "dep:raw-window-handle", "dep:wgpu"]
 hotpath = ["hotpath/hotpath", "andromeda-core/hotpath"]
 hotpath-alloc = ["hotpath/hotpath-alloc"]
 typescript = ["nova_vm/typescript"]
@@ -22,9 +23,12 @@ jsx = ["nova_vm/jsx", "andromeda-core/jsx"]
 annex-b = ["nova_vm/annex-b"]
 proposals = ["nova_vm/proposals"]
 
+[[example]]
+name = "host"
+required-features = ["extensions"]
+
 [dependencies]
 andromeda-core.workspace = true
-anyhow.workspace = true
 nova_vm.workspace = true
 anymap.workspace = true
 async-trait.workspace = true
