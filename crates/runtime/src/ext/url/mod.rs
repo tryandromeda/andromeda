@@ -5,10 +5,6 @@
 mod pattern;
 
 use andromeda_core::{Extension, ExtensionOp};
-use std::sync::LazyLock;
-
-static SOURCE: LazyLock<String> =
-    LazyLock::new(|| [include_str!("mod.ts"), include_str!("pattern.ts")].join("\n"));
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, JsResult, Value},
     engine::{Bindable, GcScope},
@@ -135,7 +131,11 @@ impl URLExt {
             storage: Some(Box::new(|storage| {
                 storage.insert(pattern::PatternResources::default());
             })),
-            files: vec![SOURCE.as_str()],
+            files: vec![concat!(
+                include_str!("mod.ts"),
+                "\n",
+                include_str!("pattern.ts")
+            )],
         }
     }
 

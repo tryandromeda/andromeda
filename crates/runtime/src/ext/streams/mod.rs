@@ -5,23 +5,6 @@
 mod codecs;
 
 use andromeda_core::{Extension, ExtensionOp};
-use std::sync::LazyLock;
-
-// The files share private state without exposing implementation details globally.
-static SOURCE: LazyLock<String> = LazyLock::new(|| {
-    [
-        include_str!("helpers.ts"),
-        include_str!("readable_stream.ts"),
-        include_str!("writable_stream.ts"),
-        include_str!("readable_pipe.ts"),
-        include_str!("transform_stream.ts"),
-        include_str!("queuing_strategy.ts"),
-        include_str!("codec_stream.ts"),
-        include_str!("globals.ts"),
-        include_str!("transfer.ts"),
-    ]
-    .join("\n")
-});
 
 #[derive(Default)]
 pub struct StreamsExt;
@@ -41,7 +24,26 @@ impl StreamsExt {
             storage: Some(Box::new(|storage| {
                 storage.insert(codecs::CodecResources::default());
             })),
-            files: vec![SOURCE.as_str()],
+            // The files share private state without exposing implementation details globally.
+            files: vec![concat!(
+                include_str!("helpers.ts"),
+                "\n",
+                include_str!("readable_stream.ts"),
+                "\n",
+                include_str!("writable_stream.ts"),
+                "\n",
+                include_str!("readable_pipe.ts"),
+                "\n",
+                include_str!("transform_stream.ts"),
+                "\n",
+                include_str!("queuing_strategy.ts"),
+                "\n",
+                include_str!("codec_stream.ts"),
+                "\n",
+                include_str!("globals.ts"),
+                "\n",
+                include_str!("transfer.ts"),
+            )],
         }
     }
 }
