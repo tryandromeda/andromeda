@@ -567,9 +567,7 @@ mod tests {
                 .unwrap()
                 .ends_with("remote.ts")
         );
-        assert!(
-            Path::new(&context.resolve("extra", &nested).unwrap()).ends_with("maps/extra.ts")
-        );
+        assert!(Path::new(&context.resolve("extra", &nested).unwrap()).ends_with("maps/extra.ts"));
         assert!(
             Path::new(
                 &context

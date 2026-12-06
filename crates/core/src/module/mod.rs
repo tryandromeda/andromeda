@@ -629,7 +629,10 @@ impl ImportMap {
             .filter_map(|(prefix, target)| {
                 let norm_prefix = Self::normalize_match_key(prefix);
                 if norm_prefix.ends_with('/') && normalized.starts_with(norm_prefix.as_str()) {
-                    Some((norm_prefix.len(), format!("{target}{}", &normalized[norm_prefix.len()..])))
+                    Some((
+                        norm_prefix.len(),
+                        format!("{target}{}", &normalized[norm_prefix.len()..]),
+                    ))
                 } else {
                     None
                 }
