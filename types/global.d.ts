@@ -3,11 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 /// <reference path="./modules.d.ts" />
-/// <reference path="../crates/runtime/src/ext/web/globals.d.ts" />
-/// <reference path="../crates/runtime/src/ext/web/locks.d.ts" />
-/// <reference path="../crates/runtime/src/ext/canvas/globals.d.ts" />
-/// <reference path="../crates/runtime/src/ext/streams/globals.d.ts" />
-/// <reference path="../crates/runtime/src/ext/crypto/globals.d.ts" />
-/// <reference path="../crates/runtime/src/ext/sqlite/globals.d.ts" />
-/// <reference path="../crates/runtime/src/ext/workers/globals.d.ts" />
-/// <reference path="../crates/runtime/src/ext/url/globals.d.ts" />
+/// <reference path="../crates/ext-web/src/globals.d.ts" />
+/// <reference path="../crates/ext-web-locks/src/locks.d.ts" />
+/// <reference path="../crates/ext-canvas/src/globals.d.ts" />
+/// <reference path="../crates/ext-streams/src/globals.d.ts" />
+/// <reference path="../crates/ext-crypto/src/globals.d.ts" />
+/// <reference path="../crates/ext-sqlite/src/globals.d.ts" />
+/// <reference path="../crates/ext-workers/src/globals.d.ts" />
+/// <reference path="../crates/ext-url/src/globals.d.ts" />

@@ -10,10 +10,36 @@ version = "0.2.0"
 
 [workspace.dependencies]
 andromeda-core = { path = "crates/core" }
-andromeda-runtime = { path = "crates/runtime" }
+andromeda-ext-cache-storage = { version = "0.2.0", path = "crates/ext-cache-storage" }
+andromeda-ext-canvas = { version = "0.2.0", path = "crates/ext-canvas" }
+andromeda-ext-command = { version = "0.2.0", path = "crates/ext-command" }
+andromeda-ext-console = { version = "0.2.0", path = "crates/ext-console" }
+andromeda-ext-cron = { version = "0.2.0", path = "crates/ext-cron" }
+andromeda-ext-crypto = { version = "0.2.0", path = "crates/ext-crypto" }
+andromeda-ext-fetch = { version = "0.2.0", path = "crates/ext-fetch" }
+andromeda-ext-ffi = { version = "0.2.0", path = "crates/ext-ffi" }
+andromeda-ext-file = { version = "0.2.0", path = "crates/ext-file" }
+andromeda-ext-fs = { version = "0.2.0", path = "crates/ext-fs" }
+andromeda-ext-http = { version = "0.2.0", path = "crates/ext-http" }
+andromeda-ext-local-storage = { version = "0.2.0", path = "crates/ext-local-storage" }
+andromeda-ext-net = { version = "0.2.0", path = "crates/ext-net" }
+andromeda-ext-process = { version = "0.2.0", path = "crates/ext-process" }
+andromeda-ext-sockets = { version = "0.2.0", path = "crates/ext-sockets" }
+andromeda-ext-sqlite = { version = "0.2.0", path = "crates/ext-sqlite" }
+andromeda-ext-streams = { version = "0.2.0", path = "crates/ext-streams" }
+andromeda-ext-time = { version = "0.2.0", path = "crates/ext-time" }
+andromeda-ext-tls = { version = "0.2.0", path = "crates/ext-tls" }
+andromeda-ext-tty = { version = "0.2.0", path = "crates/ext-tty" }
+andromeda-ext-url = { version = "0.2.0", path = "crates/ext-url" }
+andromeda-ext-virtualfs = { version = "0.2.0", path = "crates/ext-virtualfs" }
+andromeda-ext-web = { version = "0.2.0", path = "crates/ext-web" }
+andromeda-ext-web-locks = { version = "0.2.0", path = "crates/ext-web-locks" }
+andromeda-ext-webidl = { version = "0.2.0", path = "crates/ext-webidl" }
+andromeda-ext-window = { version = "0.2.0", path = "crates/ext-window" }
+andromeda-ext-workers = { version = "0.2.0", path = "crates/ext-workers" }
+andromeda-extension-io = { version = "0.2.0", path = "crates/extension-io" }
 aes = "0.8.4"
 anymap = "0.12.1"
-async-trait = "0.1.89"
 base64-simd = "0.8.0"
 chrono = { version = "0.4.44", features = ["serde"] }
 clap = { version = "4.6.1", features = ["derive"] }
@@ -26,6 +52,7 @@ flate2 = "1.0"
 brotli = "7.0"
 zstd = "0.13"
 futures = "0.3.32"
+getrandom = "0.4.2"
 hotpath = { version = "0.29" }
 image = "0.25.10"
 libloading = "0.9.0"
@@ -63,7 +90,6 @@ serde_yaml = "0.9.34-deprecated"
 sha2 = "0.10.9"
 socket2 = "0.6.3"
 
-swash = "0.2.8"
 trust-dns-resolver = "0.23.2"
 signal-hook = "0.4.4"
 thiserror = "2.0.18"

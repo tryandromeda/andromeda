@@ -9,7 +9,7 @@ use std::{
     collections::{BinaryHeap, HashMap, VecDeque},
     path::{Path, PathBuf},
     str,
-    sync::{Arc, atomic::Ordering, mpsc::Receiver},
+    sync::{Arc, mpsc::Receiver},
     time::{Duration, Instant},
 };
 
@@ -17,15 +17,16 @@ use nova_vm::{
     ecmascript::{
         AbstractModule, Agent, AgentOptions, ExceptionType, GcAgent, GraphLoadingStateRecord,
         HostDefined, HostHooks, Job, JsError, JsResult, ModuleRequest, Object, OrdinaryObject,
-        Promise, PromiseCapability, PromiseRejectionTrackerOperation, PropertyKey, Realm,
-        RealmRoot, Referrer, SourceTextModule, String as NovaString, Value,
-        finish_loading_imported_module, parse_module, parse_script, script_evaluation,
+        Promise, PromiseRejectionTrackerOperation, PropertyKey, Realm, RealmRoot, Referrer,
+        SourceTextModule, String as NovaString, Value, finish_loading_imported_module,
+        parse_module, parse_script, script_evaluation,
     },
     engine::{Bindable, GcScope, Global, NoGcScope},
 };
 
 use crate::{
-    Extension, HostData, MacroTask, RuntimeError, RuntimeResult, exit_with_parse_errors,
+    Extension, ExtensionSet, HostData, MacroTask, RuntimeError, RuntimeResult, TaskContext,
+    exit_with_parse_errors,
     extension::ExtensionModuleLoader,
     module::{ImportMap, ModuleLoader, absolute_referrer},
 };
@@ -131,8 +132,8 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
         self
     }
 
-    pub fn with_extensions(mut self, extensions: &[Extension]) -> Self {
-        self.extension_modules = ExtensionModuleLoader::new(extensions);
+    pub fn with_extensions(mut self, extensions: &ExtensionSet) -> Self {
+        self.extension_modules = extensions.module_loader.clone();
         self
     }
 
@@ -221,7 +222,7 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
     }
 
     pub fn any_pending_macro_tasks(&self) -> bool {
-        self.host_data.macro_task_count.load(Ordering::Acquire) > 0
+        self.host_data.has_pending_tasks()
     }
 
     /// Whether promise jobs left a rejection without a handler. Embedders can
@@ -255,7 +256,7 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
     }
 
     fn get_host_data(&self) -> &dyn Any {
-        &self.host_data
+        &self.host_data.extension_data
     }
 
     fn promise_rejection_tracker(
@@ -598,11 +599,12 @@ pub struct Runtime<UserMacroTask: 'static> {
 
 #[hotpath::measure_all]
 impl<UserMacroTask> Runtime<UserMacroTask> {
-    /// Create a new [Runtime] given a [RuntimeConfig]. Use [Runtime::run] to run it.
-    pub fn new(
+    /// Validate the selected extensions and create a runtime.
+    pub fn try_new(
         mut config: RuntimeConfig<UserMacroTask>,
         host_data: HostData<UserMacroTask>,
-    ) -> Self {
+    ) -> RuntimeResult<Self> {
+        let mut extensions = ExtensionSet::resolve(std::mem::take(&mut config.extensions))?;
         // Determine base path from the first file
         let base_path = config
             .files
@@ -616,8 +618,8 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             })
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-        let mut host_hooks = RuntimeHostHooks::with_base_path(host_data, base_path)
-            .with_extensions(&config.extensions);
+        let mut host_hooks =
+            RuntimeHostHooks::with_base_path(host_data, base_path).with_extensions(&extensions);
         host_hooks.import_map = config.import_map.take();
         host_hooks.module_loader = config.module_loader.take();
         #[cfg(feature = "jsx")]
@@ -644,22 +646,18 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             create_global_this_value,
             Some(
                 |agent: &mut Agent, global_object: Object<'_>, gc: GcScope<'_, '_>| {
-                    Extension::install_all::<UserMacroTask>(
-                        &mut config.extensions,
-                        agent,
-                        global_object,
-                        gc,
-                    );
+                    extensions.install(agent, global_object, gc);
                 },
             ),
         );
 
-        Self {
+        config.extensions = extensions.into_extensions();
+        Ok(Self {
             config,
             agent,
             realm_root,
             host_hooks,
-        }
+        })
     }
 
     /// Run the Runtime with the specified configuration.
@@ -892,19 +890,12 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
     /// Dispatch a single macro task that was already received from the channel.
     pub fn dispatch_macro_task(&mut self, task: MacroTask<UserMacroTask>) {
         match task {
-            MacroTask::ResolvePromise(root_value) => {
-                self.agent.run_in_realm(&self.realm_root, |agent, gc| {
-                    let value = root_value.take(agent);
-                    if let Value::Promise(promise) = value {
-                        let promise_capability = PromiseCapability::from_promise(promise, false);
-                        promise_capability.resolve(agent, Value::Undefined, gc);
-                    } else {
-                        eprintln!(
-                            "Warning: attempted to resolve a non-promise value in macro task, ignoring"
-                        );
-                    }
-                });
-            }
+            MacroTask::Extension(task) => task.run(TaskContext {
+                agent: &mut self.agent,
+                realm_root: &self.realm_root,
+                storage: &self.host_hooks.host_data.storage,
+                host_data: &self.host_hooks.host_data.extension_data,
+            }),
             // Let the user runtime handle its macro tasks
             MacroTask::User(e) => {
                 (self.config.eventloop_handler)(

@@ -3,9 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     future::Future,
+    ops::Deref,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
@@ -17,19 +18,46 @@ use anymap::AnyMap;
 use nova_vm::{ecmascript::SourceTextModule, engine::Global};
 use tokio::task::JoinHandle;
 
-use crate::{MacroTask, RuntimeError, RuntimeResult, TaskId};
+use crate::{EventLoopProxy, MacroTask, RuntimeError, RuntimeResult, TaskId};
 
 pub type OpsStorage = AnyMap;
 
 pub type LocalOpsStorage = RefCell<OpsStorage>;
 
-/// Data created and used by the Runtime.
 pub struct HostData<UserMacroTask> {
-    /// Storage used by the built-in functions.
+    pub macro_task_tx: Sender<MacroTask<UserMacroTask>>,
+    pub(crate) extension_data: ExtensionHostData,
+}
+
+impl<UserMacroTask: Send + 'static> HostData<UserMacroTask> {
+    pub fn new(macro_task_tx: Sender<MacroTask<UserMacroTask>>) -> Self {
+        Self {
+            extension_data: ExtensionHostData::new(EventLoopProxy::new(macro_task_tx.clone())),
+            macro_task_tx,
+        }
+    }
+}
+
+impl<UserMacroTask> HostData<UserMacroTask> {
+    pub fn macro_task_tx(&self) -> Sender<MacroTask<UserMacroTask>> {
+        self.macro_task_tx.clone()
+    }
+}
+
+impl<UserMacroTask> Deref for HostData<UserMacroTask> {
+    type Target = ExtensionHostData;
+
+    fn deref(&self) -> &Self::Target {
+        &self.extension_data
+    }
+}
+
+/// Realm-thread state and scheduling shared by all extensions.
+pub struct ExtensionHostData {
     pub storage: LocalOpsStorage,
     pub(crate) extension_module_roots: RefCell<Vec<Global<SourceTextModule<'static>>>>,
-    /// Send macro tasks to the event loop.
-    pub macro_task_tx: Sender<MacroTask<UserMacroTask>>,
+    event_loop_proxy: EventLoopProxy,
+    wait_for_tasks: Cell<bool>,
     /// Counter of active macro tasks.
     pub macro_task_count: Arc<AtomicU32>,
     /// Registry of async tasks.
@@ -38,21 +66,30 @@ pub struct HostData<UserMacroTask> {
     pub task_count: Arc<AtomicU32>,
 }
 
-impl<UserMacroTask> HostData<UserMacroTask> {
-    pub fn new(macro_task_tx: Sender<MacroTask<UserMacroTask>>) -> Self {
+impl ExtensionHostData {
+    fn new(event_loop_proxy: EventLoopProxy) -> Self {
         Self {
             storage: RefCell::new(AnyMap::new()),
             extension_module_roots: RefCell::default(),
-            macro_task_tx,
+            event_loop_proxy,
+            wait_for_tasks: Cell::new(true),
             macro_task_count: Arc::new(AtomicU32::new(0)),
             tasks: RefCell::default(),
             task_count: Arc::default(),
         }
     }
 
-    /// Get an owned sender to the macro tasks event loop.
-    pub fn macro_task_tx(&self) -> Sender<MacroTask<UserMacroTask>> {
-        self.macro_task_tx.clone()
+    pub fn event_loop_proxy(&self) -> EventLoopProxy {
+        self.event_loop_proxy.clone()
+    }
+
+    /// Let the loop exit without waiting for outstanding background tasks.
+    pub fn stop_waiting_for_tasks(&self) {
+        self.wait_for_tasks.set(false);
+    }
+
+    pub(crate) fn has_pending_tasks(&self) -> bool {
+        self.wait_for_tasks.get() && self.macro_task_count.load(Ordering::Acquire) > 0
     }
 
     /// Spawn an async task in the Tokio Runtime that self-registers and unregisters automatically.

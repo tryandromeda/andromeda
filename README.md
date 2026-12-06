@@ -9,20 +9,22 @@ Andromeda is a modular JavaScript runtime written in Rust and powered by [Nova](
 | Crate | Responsibility |
 | --- | --- |
 | [`andromeda-core`](./crates/core) | Execution, module loading interfaces, and extension registration |
-| [`andromeda-runtime`](./crates/runtime) | Individual opt-in web and host extensions |
+| [`andromeda-ext-*`](./crates) | Individually selectable web and host extension crates |
 | [`andromeda`](./crates/cli) | Reference CLI with script execution, a REPL, and config loading |
 
 ## Embed Andromeda
 
-Try the [Rust host example](./crates/runtime/examples/host.rs), which creates a runtime and selects just the Console extension:
+Try the [Rust host example](./crates/ext-console/examples/host.rs), which depends on Core and the Console extension:
 
 ```sh
-cargo run -p andromeda-runtime --features extensions --example host
+cargo run -p andromeda-ext-console --example host
 ```
 
 A host selects extensions in `RuntimeConfig`. An extension can register JavaScript modules alongside its native ops. Selecting `SocketsExt`, for example, makes `andromeda:sockets` importable without a separate loader. To load other imports from files, HTTP, or application memory, supply a `ModuleLoader` in `RuntimeConfig`. Core does not install web or host APIs on its own.
 
-Enable `andromeda-runtime`'s `extensions` feature to build the standard extension implementations, then register only the ones you need. There is no library preset or global `Andromeda` object. HTTP serving (`serve`), cryptography (`crypto`), SQLite and storage (`storage`), Canvas (`canvas`), and windowing (`window`) are separate Cargo features. A host that enables workers supplies their profile.
+An embedder can depend on Core and only the extension crates it needs, such as `andromeda-ext-fs` or `andromeda-ext-process`. Extension constructors do not depend on the host's custom event type. A host that enables workers supplies their profile.
+
+Core does not install a default profile or a global `Andromeda` object.
 
 ### Import host capabilities
 

@@ -2,9 +2,31 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use nova_vm::{
+    ecmascript::{Agent, Function, Value},
+    engine::{Bindable, GcScope},
+};
 use oxc_diagnostics::OxcDiagnostic;
 
 use crate::{ErrorReporter, RuntimeError};
+
+pub fn call_callback(agent: &mut Agent, callback: Value, mut gc: GcScope<'_, '_>) {
+    let Ok(function) = Function::try_from(callback) else {
+        return;
+    };
+    if let Err(error) = function
+        .call(agent, Value::Undefined, &mut [], gc.reborrow())
+        .unbind()
+    {
+        let message = error
+            .value()
+            .string_repr(agent, gc.reborrow())
+            .as_str(agent)
+            .unwrap_or("<non-string error>")
+            .to_string();
+        eprintln!("Uncaught {message}");
+    }
+}
 
 /// Initialize enhanced error reporting system
 pub fn init_error_system() {

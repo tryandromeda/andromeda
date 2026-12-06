@@ -1,0 +1,21 @@
+[package]
+name = "andromeda-ext-sockets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+andromeda-core.workspace = true
+nova_vm = { workspace = true, features = ["typescript"] }
+andromeda-extension-io.workspace = true
+futures.workspace = true
+rustls-pemfile.workspace = true
+rustls-pki-types.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }
+tokio-rustls.workspace = true
+webpki-roots.workspace = true

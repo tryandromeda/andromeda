@@ -48,7 +48,7 @@ fn runtimes_use_their_own_module_sources() {
             ),
         ])));
         let (sender, receiver) = mpsc::channel();
-        let runtime = Runtime::new(
+        let runtime = Runtime::try_new(
             RuntimeConfig {
                 no_strict: false,
                 files: vec![RuntimeFile::Source {
@@ -74,7 +74,8 @@ fn runtimes_use_their_own_module_sources() {
                 jsx_import_source: None,
             },
             HostData::new(sender),
-        );
+        )
+        .unwrap();
         assert!(runtime.run().result.is_ok());
     }
 }

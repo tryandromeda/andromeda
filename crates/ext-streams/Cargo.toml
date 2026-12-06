@@ -1,0 +1,17 @@
+[package]
+name = "andromeda-ext-streams"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+hotpath = ["hotpath/hotpath"]
+
+[dependencies]
+andromeda-core.workspace = true
+nova_vm = { workspace = true, features = ["typescript"] }
+brotli.workspace = true
+encoding_rs.workspace = true
+flate2.workspace = true
+hotpath.workspace = true

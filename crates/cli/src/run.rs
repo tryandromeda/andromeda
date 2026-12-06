@@ -9,7 +9,6 @@ use crate::profile;
 use andromeda_core::{
     ErrorReporter, HostData, ImportMap, Runtime, RuntimeConfig, RuntimeError, RuntimeFile,
 };
-use andromeda_runtime::dispatch_runtime_task;
 
 /// Run a single Andromeda file
 ///
@@ -105,14 +104,14 @@ pub fn run_with_reload(
         }
     });
 
-    let runtime = Runtime::new(
+    let runtime = Runtime::try_new(
         RuntimeConfig {
             no_strict: effective_no_strict,
             files: filtered_files,
             verbose: effective_verbose,
             extensions: profile::extensions(args, reload),
             builtins: vec![],
-            eventloop_handler: dispatch_runtime_task,
+            eventloop_handler: |(), _, _, _| {},
             macro_task_rx,
             import_map,
             module_loader: Some(demo_module_loader(reload)),
@@ -120,7 +119,7 @@ pub fn run_with_reload(
             jsx_import_source: config.runtime.jsx_import_source.clone(),
         },
         host_data,
-    );
+    )?;
 
     let mut runtime_output = runtime.run();
 

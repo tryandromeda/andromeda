@@ -144,7 +144,33 @@ name = "andromeda"
 version = "0.2.0"
 dependencies = [
  "andromeda-core",
- "andromeda-runtime",
+ "andromeda-ext-cache-storage",
+ "andromeda-ext-canvas",
+ "andromeda-ext-command",
+ "andromeda-ext-console",
+ "andromeda-ext-cron",
+ "andromeda-ext-crypto",
+ "andromeda-ext-fetch",
+ "andromeda-ext-ffi",
+ "andromeda-ext-file",
+ "andromeda-ext-fs",
+ "andromeda-ext-http",
+ "andromeda-ext-local-storage",
+ "andromeda-ext-net",
+ "andromeda-ext-process",
+ "andromeda-ext-sockets",
+ "andromeda-ext-sqlite",
+ "andromeda-ext-streams",
+ "andromeda-ext-time",
+ "andromeda-ext-tls",
+ "andromeda-ext-tty",
+ "andromeda-ext-url",
+ "andromeda-ext-virtualfs",
+ "andromeda-ext-web",
+ "andromeda-ext-web-locks",
+ "andromeda-ext-webidl",
+ "andromeda-ext-window",
+ "andromeda-ext-workers",
  "anymap",
  "chrono",
  "clap",
@@ -195,57 +221,336 @@ dependencies = [
 ]
 
 [[package]]
-name = "andromeda-runtime"
+name = "andromeda-ext-cache-storage"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "andromeda-ext-canvas"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "base64-simd",
+ "cosmic-text",
+ "futures",
+ "hotpath",
+ "image",
+ "lru",
+ "nova_vm",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
+name = "andromeda-ext-command"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "andromeda-ext-console"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+]
+
+[[package]]
+name = "andromeda-ext-cron"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "chrono",
+ "hotpath",
+ "nova_vm",
+ "saffron",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
+name = "andromeda-ext-crypto"
 version = "0.2.0"
 dependencies = [
  "aes",
  "andromeda-core",
- "anymap",
- "async-trait",
  "base64-simd",
- "brotli",
- "chrono",
- "cosmic-text",
- "encoding_rs",
- "flate2",
- "futures",
- "getrandom 0.4.2",
  "hotpath",
- "image",
- "libc",
- "libffi",
- "libloading 0.9.0",
- "lru",
  "nova_vm",
- "oxc-miette",
- "oxc_diagnostics",
  "p256",
  "rand 0.10.3",
- "raw-window-handle",
- "regress",
  "ring",
+ "serde_json",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "andromeda-ext-fetch"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "brotli",
+ "flate2",
+ "hotpath",
+ "nova_vm",
+ "zstd",
+]
+
+[[package]]
+name = "andromeda-ext-ffi"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "libffi",
+ "libloading 0.9.0",
+ "nova_vm",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "andromeda-ext-file"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+ "uuid",
+]
+
+[[package]]
+name = "andromeda-ext-fs"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "andromeda-extension-io",
+ "nova_vm",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "andromeda-ext-http"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "getrandom 0.4.2",
+ "hotpath",
+ "nova_vm",
+]
+
+[[package]]
+name = "andromeda-ext-local-storage"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
  "rusqlite",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "andromeda-ext-net"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "futures",
+ "hotpath",
+ "nova_vm",
+ "socket2 0.6.3",
+ "tokio",
+ "trust-dns-resolver",
+]
+
+[[package]]
+name = "andromeda-ext-process"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+ "signal-hook 0.4.4",
+ "tokio",
+]
+
+[[package]]
+name = "andromeda-ext-sockets"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "andromeda-extension-io",
+ "futures",
+ "nova_vm",
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",
- "saffron",
  "serde",
  "serde_json",
- "signal-hook 0.4.4",
  "socket2 0.6.3",
- "swash",
- "thiserror 2.0.18",
  "tokio",
  "tokio-rustls",
- "trust-dns-resolver",
+ "webpki-roots",
+]
+
+[[package]]
+name = "andromeda-ext-sqlite"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
+name = "andromeda-ext-streams"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "brotli",
+ "encoding_rs",
+ "flate2",
+ "hotpath",
+ "nova_vm",
+]
+
+[[package]]
+name = "andromeda-ext-time"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+ "tokio",
+]
+
+[[package]]
+name = "andromeda-ext-tls"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+ "rustls",
+ "rustls-pki-types",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+]
+
+[[package]]
+name = "andromeda-ext-tty"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "andromeda-extension-io",
+ "libc",
+ "nova_vm",
+ "tokio",
+]
+
+[[package]]
+name = "andromeda-ext-url"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+ "regress",
+ "serde",
+ "serde_json",
  "url",
  "urlpattern",
- "uuid",
- "webpki-roots",
+]
+
+[[package]]
+name = "andromeda-ext-virtualfs"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "andromeda-extension-io",
+ "base64-simd",
+ "hotpath",
+ "nova_vm",
+ "rusqlite",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "andromeda-ext-web"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "base64-simd",
+ "hotpath",
+ "nova_vm",
+]
+
+[[package]]
+name = "andromeda-ext-web-locks"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+]
+
+[[package]]
+name = "andromeda-ext-webidl"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+]
+
+[[package]]
+name = "andromeda-ext-window"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "andromeda-ext-canvas",
+ "futures",
+ "nova_vm",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
  "wgpu",
  "winit",
- "x25519-dalek",
- "zstd",
+]
+
+[[package]]
+name = "andromeda-ext-workers"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
+ "hotpath",
+ "nova_vm",
+ "tokio",
+]
+
+[[package]]
+name = "andromeda-extension-io"
+version = "0.2.0"
+dependencies = [
+ "andromeda-core",
 ]
 
 [[package]]

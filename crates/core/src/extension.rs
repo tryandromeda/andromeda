@@ -14,9 +14,11 @@ use nova_vm::{
 };
 
 use crate::{
-    HostData, ModuleLoader, ModuleResult, OpsStorage, RuntimeError, exit_with_parse_errors,
-    print_enhanced_error,
+    ExtensionHostData, ModuleLoader, ModuleResult, OpsStorage, RuntimeError,
+    exit_with_parse_errors, print_enhanced_error,
 };
+
+mod resolve;
 
 #[derive(Clone, Copy)]
 pub struct ExtensionModule {
@@ -30,36 +32,15 @@ impl ExtensionModule {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct ExtensionModuleLoader(HashMap<&'static str, Option<&'static str>>);
-
-impl ExtensionModuleLoader {
-    pub(crate) fn new(extensions: &[Extension]) -> Self {
-        let mut sources = HashMap::new();
-        for module in extensions.iter().flat_map(|extension| extension.modules) {
-            sources
-                .entry(module.specifier)
-                .and_modify(|source| {
-                    if *source != Some(module.source) {
-                        *source = None;
-                    }
-                })
-                .or_insert(Some(module.source));
-        }
-        Self(sources)
-    }
-}
+#[derive(Clone, Default)]
+pub(crate) struct ExtensionModuleLoader(HashMap<&'static str, &'static str>);
 
 impl ModuleLoader for ExtensionModuleLoader {
     fn load_module(&self, specifier: &str) -> ModuleResult<String> {
-        match self.0.get(specifier) {
-            Some(Some(source)) => Ok((*source).to_owned()),
-            Some(None) => Err(RuntimeError::module_resolution_error(format!(
-                "Conflicting extension modules for {specifier}"
-            ))
-            .boxed()),
-            None => Err(RuntimeError::module_not_found(specifier).boxed()),
-        }
+        self.0
+            .get(specifier)
+            .map(|source| (*source).to_owned())
+            .ok_or_else(|| RuntimeError::module_not_found(specifier).boxed())
     }
 
     fn resolve_specifier(&self, specifier: &str, _base: Option<&str>) -> ModuleResult<String> {
@@ -100,10 +81,11 @@ impl ExtensionOp {
     }
 }
 
-/// Groups global functions by extension.
 pub struct Extension {
-    /// Name of the extension.
-    pub name: &'static str,
+    /// Stable identifier independent of the crate name.
+    pub id: &'static str,
+    /// IDs of extensions the host must supply.
+    pub dependencies: &'static [&'static str],
     /// List of [ExtensionOp] pertaining to this [Extension].
     pub ops: Vec<ExtensionOp>,
     /// Storage initializer for this extension.
@@ -116,14 +98,35 @@ pub struct Extension {
     pub modules: &'static [ExtensionModule],
 }
 
+/// A validated set of extensions in dependency order.
+pub struct ExtensionSet {
+    extensions: Vec<Extension>,
+    pub(crate) module_loader: ExtensionModuleLoader,
+}
+
+impl ExtensionSet {
+    pub fn resolve(extensions: Vec<Extension>) -> crate::RuntimeResult<Self> {
+        resolve::resolve(extensions)
+    }
+
+    pub(crate) fn from_resolved(
+        extensions: Vec<Extension>,
+        sources: HashMap<&'static str, &'static str>,
+    ) -> Self {
+        Self {
+            extensions,
+            module_loader: ExtensionModuleLoader(sources),
+        }
+    }
+
+    pub fn into_extensions(self) -> Vec<Extension> {
+        self.extensions
+    }
+}
+
 #[hotpath::measure_all]
-impl Extension {
-    pub fn install_all<UserMacroTask: 'static>(
-        extensions: &mut [Self],
-        agent: &mut Agent,
-        global_object: Object,
-        mut gc: GcScope<'_, '_>,
-    ) {
+impl ExtensionSet {
+    pub fn install(&mut self, agent: &mut Agent, global_object: Object, mut gc: GcScope<'_, '_>) {
         let operations =
             OrdinaryObject::create_empty_object(agent, gc.nogc()).scope(agent, gc.nogc());
         let property_key = PropertyKey::from_static_str(agent, "__andromeda__", gc.nogc());
@@ -142,25 +145,20 @@ impl Extension {
             )
             .expect("extension operations must be installed before user code");
 
-        for extension in extensions {
-            extension.load::<UserMacroTask>(
-                agent,
-                global_object,
-                operations.get(agent).into(),
-                &mut gc,
-            );
+        for extension in &mut self.extensions {
+            extension.install_native(agent, global_object, operations.get(agent).into(), &mut gc);
+        }
+        for extension in &self.extensions {
+            extension.run_bootstrap(agent, &mut gc);
         }
     }
+}
 
-    fn load<UserMacroTask: 'static>(
-        &mut self,
-        agent: &mut Agent,
-        global_object: Object,
-        andromeda_object: Object,
-        gc: &mut GcScope<'_, '_>,
-    ) {
+#[hotpath::measure_all]
+impl Extension {
+    fn run_bootstrap(&self, agent: &mut Agent, gc: &mut GcScope<'_, '_>) {
         for (idx, file_source) in self.files.iter().enumerate() {
-            let specifier = format!("<ext:{}:{}>", self.name, idx);
+            let specifier = format!("<ext:{}:{}>", self.id, idx);
             let source_text = nova_vm::ecmascript::String::from_str(agent, file_source, gc.nogc());
 
             let module = match parse_module(
@@ -179,7 +177,7 @@ impl Extension {
             let root = Global::new(agent, module.unbind());
             let host_data = agent
                 .get_host_data()
-                .downcast_ref::<HostData<UserMacroTask>>()
+                .downcast_ref::<ExtensionHostData>()
                 .expect("extension host data must match the runtime");
             // Preserve module indices until Nova updates cycle roots during compaction.
             host_data.extension_module_roots.borrow_mut().push(root);
@@ -198,6 +196,15 @@ impl Extension {
                 print_enhanced_error(&err);
             }
         }
+    }
+
+    fn install_native(
+        &mut self,
+        agent: &mut Agent,
+        global_object: Object,
+        andromeda_object: Object,
+        gc: &mut GcScope<'_, '_>,
+    ) {
         for op in &self.ops {
             let function = create_builtin_function(
                 agent,
@@ -236,7 +243,7 @@ impl Extension {
 
         if let Some(storage_hook) = self.storage.take() {
             let host_data = agent.get_host_data();
-            let host_data: &HostData<UserMacroTask> = host_data.downcast_ref().unwrap();
+            let host_data: &ExtensionHostData = host_data.downcast_ref().unwrap();
             let mut storage = host_data.storage.borrow_mut();
             (storage_hook)(&mut storage)
         }

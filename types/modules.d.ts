@@ -2,12 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-/// <reference path="../crates/runtime/src/ext/fs.d.ts" />
-/// <reference path="../crates/runtime/src/ext/process.d.ts" />
-/// <reference path="../crates/runtime/src/ext/command.d.ts" />
-/// <reference path="../crates/runtime/src/ext/tty.d.ts" />
-/// <reference path="../crates/runtime/src/ext/cron/module.d.ts" />
-/// <reference path="../crates/runtime/src/ext/time/module.d.ts" />
-/// <reference path="../crates/runtime/src/ext/http/module.d.ts" />
-/// <reference path="../crates/runtime/src/ext/sockets.d.ts" />
-/// <reference path="../crates/runtime/src/ext/window/module.d.ts" />
+/// <reference path="../crates/ext-fs/src/fs.d.ts" />
+/// <reference path="../crates/ext-process/src/process.d.ts" />
+/// <reference path="../crates/ext-command/src/command.d.ts" />
+/// <reference path="../crates/ext-tty/src/tty.d.ts" />
+/// <reference path="../crates/ext-cron/src/module.d.ts" />
+/// <reference path="../crates/ext-time/src/module.d.ts" />
+/// <reference path="../crates/ext-http/src/module.d.ts" />
+/// <reference path="../crates/ext-sockets/src/sockets.d.ts" />
+/// <reference path="../crates/ext-window/src/module.d.ts" />

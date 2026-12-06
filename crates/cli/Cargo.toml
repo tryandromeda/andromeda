@@ -13,18 +13,40 @@ default = ["serve"]
 hotpath = [
     "hotpath/hotpath",
     "andromeda-core/hotpath",
-    "andromeda-runtime/hotpath",
+    "andromeda-ext-cache-storage?/hotpath",
+    "andromeda-ext-canvas?/hotpath",
+    "andromeda-ext-command/hotpath",
+    "andromeda-ext-console/hotpath",
+    "andromeda-ext-cron/hotpath",
+    "andromeda-ext-crypto?/hotpath",
+    "andromeda-ext-fetch/hotpath",
+    "andromeda-ext-ffi/hotpath",
+    "andromeda-ext-file/hotpath",
+    "andromeda-ext-http?/hotpath",
+    "andromeda-ext-local-storage?/hotpath",
+    "andromeda-ext-net/hotpath",
+    "andromeda-ext-process/hotpath",
+    "andromeda-ext-sqlite?/hotpath",
+    "andromeda-ext-streams/hotpath",
+    "andromeda-ext-time/hotpath",
+    "andromeda-ext-tls/hotpath",
+    "andromeda-ext-url/hotpath",
+    "andromeda-ext-virtualfs?/hotpath",
+    "andromeda-ext-web/hotpath",
+    "andromeda-ext-web-locks/hotpath",
+    "andromeda-ext-webidl/hotpath",
+    "andromeda-ext-workers/hotpath",
 ]
 hotpath-alloc = ["hotpath", "hotpath/hotpath-alloc"]
 hotpath-cloud = ["hotpath", "hotpath/hotpath-cloud"]
 hotpath-callgrind = ["hotpath", "hotpath/hotpath-callgrind"]
-canvas = ["andromeda-runtime/canvas"]
-crypto = ["andromeda-runtime/crypto"]
-storage = ["andromeda-runtime/storage"]
-virtualfs = ["andromeda-runtime/virtualfs"]
-serve = ["andromeda-runtime/serve"]
-window = ["andromeda-runtime/window"]
-jsx = ["andromeda-runtime/jsx", "andromeda-core/jsx"]
+canvas = ["dep:andromeda-ext-canvas", "andromeda-ext-window?/canvas"]
+crypto = ["dep:andromeda-ext-crypto"]
+storage = ["dep:andromeda-ext-cache-storage", "dep:andromeda-ext-local-storage", "dep:andromeda-ext-sqlite"]
+virtualfs = ["storage", "dep:andromeda-ext-virtualfs"]
+serve = ["dep:andromeda-ext-http"]
+window = ["dep:andromeda-ext-window"]
+jsx = ["andromeda-core/jsx", "andromeda-ext-workers/jsx"]
 
 [lib]
 name = "andromeda"
@@ -49,9 +71,35 @@ clap_complete.workspace = true
 console.workspace = true
 reedline.workspace = true
 nu-ansi-term.workspace = true
-nova_vm.workspace = true
+nova_vm = { workspace = true, features = ["typescript"] }
 andromeda-core.workspace = true
-andromeda-runtime = { workspace = true, features = ["extensions"] }
+andromeda-ext-cache-storage = { workspace = true, optional = true }
+andromeda-ext-canvas = { workspace = true, optional = true }
+andromeda-ext-command.workspace = true
+andromeda-ext-console.workspace = true
+andromeda-ext-cron.workspace = true
+andromeda-ext-crypto = { workspace = true, optional = true }
+andromeda-ext-fetch.workspace = true
+andromeda-ext-ffi.workspace = true
+andromeda-ext-file.workspace = true
+andromeda-ext-fs.workspace = true
+andromeda-ext-http = { workspace = true, optional = true }
+andromeda-ext-local-storage = { workspace = true, optional = true }
+andromeda-ext-net.workspace = true
+andromeda-ext-process.workspace = true
+andromeda-ext-sockets.workspace = true
+andromeda-ext-sqlite = { workspace = true, optional = true }
+andromeda-ext-streams.workspace = true
+andromeda-ext-time.workspace = true
+andromeda-ext-tls.workspace = true
+andromeda-ext-tty.workspace = true
+andromeda-ext-url.workspace = true
+andromeda-ext-virtualfs = { workspace = true, optional = true }
+andromeda-ext-web.workspace = true
+andromeda-ext-web-locks.workspace = true
+andromeda-ext-webidl.workspace = true
+andromeda-ext-window = { workspace = true, optional = true }
+andromeda-ext-workers.workspace = true
 rustls.workspace = true
 oxc-miette.workspace = true
 oxc_diagnostics.workspace = true

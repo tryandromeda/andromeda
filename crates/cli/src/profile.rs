@@ -3,15 +3,28 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use andromeda_core::{Extension, PreTickHook};
+use andromeda_ext_command::CommandExt;
+use andromeda_ext_console::ConsoleExt;
+use andromeda_ext_cron::CronExt;
+use andromeda_ext_fetch::{FetchExt, FetchOptions, FetchProxyPolicy, FetchProxySettings};
+use andromeda_ext_ffi::FfiExt;
+use andromeda_ext_file::FileExt;
 #[cfg(not(feature = "virtualfs"))]
-use andromeda_runtime::FsExt;
+use andromeda_ext_fs::FsExt;
+use andromeda_ext_net::NetExt;
+use andromeda_ext_process::ProcessExt;
+use andromeda_ext_sockets::SocketsExt;
+use andromeda_ext_streams::StreamsExt;
+use andromeda_ext_time::TimeExt;
+use andromeda_ext_tls::TlsExt;
+use andromeda_ext_tty::TtyExt;
+use andromeda_ext_url::URLExt;
 #[cfg(feature = "virtualfs")]
-use andromeda_runtime::VirtualFsExt;
-use andromeda_runtime::{
-    CommandExt, ConsoleExt, CronExt, FetchExt, FetchOptions, FetchProxyPolicy, FetchProxySettings,
-    FfiExt, FileExt, NetExt, ProcessExt, RuntimeMacroTask, SocketsExt, StreamsExt, TimeExt, TlsExt,
-    TtyExt, URLExt, WebExt, WebIDLExt, WebLocksExt, WorkerProfile, WorkersExt,
-};
+use andromeda_ext_virtualfs::VirtualFsExt;
+use andromeda_ext_web::WebExt;
+use andromeda_ext_web_locks::WebLocksExt;
+use andromeda_ext_webidl::WebIDLExt;
+use andromeda_ext_workers::{WorkerProfile, WorkersExt};
 
 use crate::loader::demo_module_loader;
 
@@ -52,22 +65,22 @@ fn build_extensions(args: Vec<String>, reload: bool, include_window: bool) -> Ve
         TtyExt::new_extension(),
         FfiExt::new_extension(),
         #[cfg(feature = "serve")]
-        andromeda_runtime::ServeExt::new_extension(),
+        andromeda_ext_http::ServeExt::new_extension(),
         #[cfg(feature = "canvas")]
-        andromeda_runtime::CanvasExt::new_extension(),
+        andromeda_ext_canvas::CanvasExt::new_extension(),
         #[cfg(feature = "crypto")]
-        andromeda_runtime::CryptoExt::new_extension(),
+        andromeda_ext_crypto::CryptoExt::new_extension(),
         #[cfg(feature = "storage")]
-        andromeda_runtime::LocalStorageExt::new_extension(),
+        andromeda_ext_local_storage::LocalStorageExt::new_extension(),
         #[cfg(feature = "storage")]
-        andromeda_runtime::SqliteExt::new_extension(),
+        andromeda_ext_sqlite::SqliteExt::new_extension(),
         #[cfg(feature = "storage")]
-        andromeda_runtime::CacheStorageExt::new_extension(),
+        andromeda_ext_cache_storage::CacheStorageExt::new_extension(),
     ];
     #[cfg(feature = "window")]
     if include_window {
         let mut extensions = extensions;
-        extensions.push(andromeda_runtime::WindowExt::new_extension());
+        extensions.push(andromeda_ext_window::WindowExt::new_extension());
         return extensions;
     }
     #[cfg(not(feature = "window"))]
@@ -75,10 +88,12 @@ fn build_extensions(args: Vec<String>, reload: bool, include_window: bool) -> Ve
     extensions
 }
 
-pub(crate) fn pre_tick_hook() -> Option<PreTickHook<RuntimeMacroTask>> {
+pub(crate) fn pre_tick_hook() -> Option<PreTickHook<()>> {
     #[cfg(feature = "window")]
     {
-        Some(Box::new(andromeda_runtime::pump_windowing_state))
+        Some(Box::new(|host_data| {
+            andromeda_ext_window::pump_windowing_state(host_data)
+        }))
     }
     #[cfg(not(feature = "window"))]
     None

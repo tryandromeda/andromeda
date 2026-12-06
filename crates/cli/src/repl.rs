@@ -10,8 +10,7 @@ use crate::repl::highlighter::JsHighlighter;
 use crate::repl::prompt::ReplPrompt;
 use crate::repl::validator::JsValidator;
 use crate::styles::format_js_value;
-use andromeda_core::{Extension, HostData, RuntimeHostHooks};
-use andromeda_runtime::RuntimeMacroTask;
+use andromeda_core::{ExtensionSet, HostData, RuntimeHostHooks};
 use console::Style;
 use nova_vm::{
     ecmascript::{
@@ -61,10 +60,11 @@ pub fn run_repl_with_config(
     let (_macro_task_tx, _macro_task_rx) = mpsc::channel();
     let host_data = HostData::new(_macro_task_tx);
 
+    let mut extensions = ExtensionSet::resolve(profile::extensions(vec![], false))?;
     let host_hooks = RuntimeHostHooks::new(host_data)
         .with_module_loader(demo_module_loader(false))
-        .with_extensions(&profile::extensions(vec![], false));
-    let host_hooks: &RuntimeHostHooks<RuntimeMacroTask> = &*Box::leak(Box::new(host_hooks));
+        .with_extensions(&extensions);
+    let host_hooks: &RuntimeHostHooks<()> = &*Box::leak(Box::new(host_hooks));
 
     let mut agent = GcAgent::new(
         AgentOptions {
@@ -79,16 +79,17 @@ pub fn run_repl_with_config(
     let create_global_this_value: Option<for<'a> fn(&mut Agent, GcScope<'a, '_>) -> Object<'a>> =
         None;
 
-    let initialize_global: Option<fn(&mut Agent, Object, GcScope)> = if effective_expose_internals {
-        Some(initialize_global_object_with_internals)
-    } else {
-        Some(initialize_global_object)
-    };
-
     let realm = agent.create_realm(
         create_global_object,
         create_global_this_value,
-        initialize_global,
+        Some(
+            |agent: &mut Agent, global: Object<'_>, mut gc: GcScope<'_, '_>| {
+                extensions.install(agent, global, gc.reborrow());
+                if effective_expose_internals {
+                    install_internals(agent, global, gc);
+                }
+            },
+        ),
     );
 
     let welcome_style = Style::new().cyan().bold();
@@ -241,16 +242,7 @@ pub fn run_repl_with_config(
     }
 }
 
-fn initialize_global_object(agent: &mut Agent, global: Object, gc: GcScope) {
-    Extension::install_all::<RuntimeMacroTask>(
-        &mut profile::extensions(vec![], false),
-        agent,
-        global,
-        gc,
-    );
-}
-
-fn initialize_global_object_with_internals(agent: &mut Agent, global: Object, mut gc: GcScope) {
+fn install_internals(agent: &mut Agent, global: Object, mut gc: GcScope) {
     fn detach_array_buffer<'gc>(
         agent: &mut Agent,
         _this: Value,
@@ -280,18 +272,31 @@ fn initialize_global_object_with_internals(agent: &mut Agent, global: Object, mu
         let create_global_this_value: Option<
             for<'a> fn(&mut Agent, GcScope<'a, '_>) -> Object<'a>,
         > = None;
+        let mut extensions = match ExtensionSet::resolve(profile::extensions(vec![], false)) {
+            Ok(extensions) => extensions,
+            Err(error) => {
+                return Err(agent.throw_exception(
+                    nova_vm::ecmascript::ExceptionType::Error,
+                    error.to_string(),
+                    gc.into_nogc(),
+                ));
+            }
+        };
         let realm = agent
             .create_realm(
                 create_global_object,
                 create_global_this_value,
-                Some(initialize_global_object_with_internals),
+                Some(
+                    |agent: &mut Agent, global: Object<'_>, mut gc: GcScope<'_, '_>| {
+                        extensions.install(agent, global, gc.reborrow());
+                        install_internals(agent, global, gc);
+                    },
+                ),
                 gc,
             )
             .unbind();
         Ok(Value::from(realm.global_object(agent)).unbind())
     }
-    initialize_global_object(agent, global, gc.reborrow());
-    ().unbind();
     let obj = OrdinaryObject::create_empty_object(agent, gc.nogc()).unbind();
     let nova_obj = obj.scope(agent, gc.nogc());
     let property_key = PropertyKey::from_static_str(agent, "__nova__", gc.nogc());

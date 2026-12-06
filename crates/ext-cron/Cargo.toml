@@ -1,0 +1,18 @@
+[package]
+name = "andromeda-ext-cron"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+hotpath = ["hotpath/hotpath"]
+
+[dependencies]
+andromeda-core.workspace = true
+nova_vm = { workspace = true, features = ["typescript"] }
+chrono.workspace = true
+hotpath.workspace = true
+saffron.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
