@@ -57,8 +57,4 @@ declare namespace __andromeda__ {
    * @returns Promise resolving to JSON string with {success, code, signal, stdout, stderr}.
    */
   export function internal_command_child_output(rid: string): Promise<string>;
-
-  // ---------------------------------------------------------------------
-  // Window (optional, feature = "window")
-  // ---------------------------------------------------------------------
 }

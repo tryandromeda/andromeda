@@ -605,7 +605,7 @@ impl RuntimeError {
         Err(Box::new(self))
     }
 
-    // -------------------- File System Errors --------------------
+    // File system errors
 
     /// Create a new file system error
     pub fn fs_error(
@@ -640,7 +640,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Parse Errors --------------------
+    // Parse errors
 
     /// Create a new parse error with enhanced diagnostics
     pub fn parse_error(
@@ -682,7 +682,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Runtime Errors --------------------
+    // Runtime errors
 
     /// Create a new runtime error
     #[allow(clippy::self_named_constructors)]
@@ -733,7 +733,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Extension Errors --------------------
+    // Extension errors
 
     /// Create a new extension error
     pub fn extension_error(extension_name: impl Into<String>, message: impl Into<String>) -> Self {
@@ -764,7 +764,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Resource Errors --------------------
+    // Resource errors
 
     /// Create a new resource error
     pub fn resource_error(
@@ -806,7 +806,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Task Errors --------------------
+    // Task errors
 
     /// Create a new task error
     pub fn task_error(task_id: u32, message: impl Into<String>) -> Self {
@@ -841,7 +841,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Network Errors --------------------
+    // Network errors
 
     /// Create a new network error
     pub fn network_error(
@@ -903,7 +903,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Encoding Errors --------------------
+    // Encoding errors
 
     /// Create a new encoding error
     pub fn encoding_error(format: impl Into<String>, message: impl Into<String>) -> Self {
@@ -941,7 +941,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Configuration Errors --------------------
+    // Configuration errors
 
     /// Create a new configuration error
     pub fn config_error(field: impl Into<String>, message: impl Into<String>) -> Self {
@@ -979,7 +979,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Type Errors --------------------
+    // Type errors
 
     /// Create a new type error
     pub fn type_error(
@@ -1024,7 +1024,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Memory Errors --------------------
+    // Memory errors
 
     /// Create a new memory error
     pub fn memory_error(message: impl Into<String>, operation: impl Into<String>) -> Self {
@@ -1062,7 +1062,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Module Errors --------------------
+    // Module errors
 
     /// Create a module not found error
     pub fn module_not_found(specifier: impl Into<String>) -> Self {
@@ -1252,7 +1252,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Command / Process Errors --------------------
+    // Command and process errors
 
     /// Create a new subprocess execution error
     pub fn command_error(
@@ -1315,7 +1315,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- TLS Errors --------------------
+    // TLS errors
 
     /// Create a new TLS error
     pub fn tls_error(operation: impl Into<String>, message: impl Into<String>) -> Self {
@@ -1345,7 +1345,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Lock Errors --------------------
+    // Lock errors
 
     /// Create a new Web Locks API error
     pub fn lock_error(
@@ -1379,7 +1379,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Worker Errors --------------------
+    // Worker errors
 
     /// Create a new worker thread error
     pub fn worker_error(
@@ -1396,7 +1396,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Database Errors --------------------
+    // Database errors
 
     /// Create a new database / SQLite error
     pub fn database_error(operation: impl Into<String>, message: impl Into<String>) -> Self {
@@ -1427,7 +1427,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Crypto Errors --------------------
+    // Crypto errors
 
     /// Create a new Web Crypto error
     pub fn crypto_error(
@@ -1462,7 +1462,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- URL Parse Errors --------------------
+    // URL parse errors
 
     /// Create a new URL parse error
     pub fn url_parse_error(url: impl Into<String>, reason: impl Into<String>) -> Self {
@@ -1474,7 +1474,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Storage Errors --------------------
+    // Storage errors
 
     /// Create a new Web Storage / Cache Storage error
     pub fn storage_error(
@@ -1508,7 +1508,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- FFI Errors --------------------
+    // FFI errors
 
     /// Create a new FFI error
     pub fn ffi_call_error(operation: impl Into<String>, message: impl Into<String>) -> Self {
@@ -1536,7 +1536,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- HTTP Module Load Errors --------------------
+    // HTTP module load errors
 
     /// Create a new HTTP module load error
     pub fn http_module_load_error(
@@ -1571,7 +1571,7 @@ impl RuntimeError {
         }
     }
 
-    // -------------------- Import Map Errors --------------------
+    // Import map errors
 
     /// Create a new import map error
     pub fn import_map_error(field: impl Into<String>, message: impl Into<String>) -> Self {

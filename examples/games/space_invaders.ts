@@ -412,7 +412,7 @@ function update() {
   }
 }
 
-// --- Render ----------------------------------------------------------------
+// Rendering
 
 function drawHeader() {
   ctx.fillStyle = COLORS.panel;
