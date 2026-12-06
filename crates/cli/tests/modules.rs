@@ -1,9 +1,23 @@
-use std::{fs, process::Command};
+use std::{fs, path::Path, process::Command};
 
 #[test]
 fn resolves_scoped_and_path_import_maps_and_preserves_module_identity() {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
+    assert_import_maps(directory.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn resolves_relative_import_map_keys_through_a_symlinked_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let real_root = directory.path().join("real");
+    let alias = directory.path().join("alias");
+    fs::create_dir(&real_root).unwrap();
+    std::os::unix::fs::symlink(&real_root, &alias).unwrap();
+    assert_import_maps(&alias);
+}
+
+fn assert_import_maps(root: &Path) {
     fs::create_dir(root.join("scoped")).unwrap();
     fs::write(
         root.join("andromeda.json"),

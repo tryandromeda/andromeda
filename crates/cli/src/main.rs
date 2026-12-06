@@ -198,41 +198,38 @@ fn run_main() -> CliResult<()> {
         Cli::parse()
     };
 
-    let nova_result: CliResult<()> = (move || -> CliResult<()> {
-        match args.command {
-            Command::Run {
-                verbose,
-                no_strict,
-                reload,
-                path,
-                args,
-            } => {
-                let runtime_file = RuntimeFile::Local { path };
-                run::run_with_reload(verbose, no_strict, vec![runtime_file], reload, args)
-            }
-            Command::Repl {
-                expose_internals,
-                print_internals,
-                disable_gc,
-            } => {
-                // Load configuration
-                let config = ConfigManager::load_or_default(None);
-                run_repl_with_config(expose_internals, print_internals, disable_gc, Some(config))
-                    .map_err(|e| error::CliError::repl_error(format!("REPL failed: {e}"), Some(e)))
-            }
-            Command::Completions { shell } => {
-                generate_completions(shell);
-                Ok(())
-            }
-            Command::Upgrade {
-                force,
-                version,
-                dry_run,
-            } => upgrade::run_upgrade(force, version, dry_run),
-            Command::Config { action } => handle_config_command(action),
+    match args.command {
+        Command::Run {
+            verbose,
+            no_strict,
+            reload,
+            path,
+            args,
+        } => {
+            let runtime_file = RuntimeFile::Local { path };
+            run::run_with_reload(verbose, no_strict, vec![runtime_file], reload, args)
         }
-    })();
-    nova_result
+        Command::Repl {
+            expose_internals,
+            print_internals,
+            disable_gc,
+        } => {
+            // Load configuration
+            let config = ConfigManager::load_or_default(None);
+            run_repl_with_config(expose_internals, print_internals, disable_gc, Some(config))
+                .map_err(|e| error::CliError::repl_error(format!("REPL failed: {e}"), Some(e)))
+        }
+        Command::Completions { shell } => {
+            generate_completions(shell);
+            Ok(())
+        }
+        Command::Upgrade {
+            force,
+            version,
+            dry_run,
+        } => upgrade::run_upgrade(force, version, dry_run),
+        Command::Config { action } => handle_config_command(action),
+    }
 }
 
 /// A script `andromeda <file>` runs without the `run` subcommand.

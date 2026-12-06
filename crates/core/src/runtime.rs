@@ -703,6 +703,7 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             if file_content.trim().is_empty() {
                 continue;
             }
+            let module_key = file.module_key();
             self.agent.run_in_realm(&self.realm_root, |agent, mut gc| {
                 let source_text = NovaString::from_str(agent, &file_content, gc.nogc());
                 let realm = agent.current_realm(gc.nogc());
@@ -710,7 +711,7 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
                     agent,
                     source_text,
                     realm,
-                    Some(std::rc::Rc::new(file.get_path().to_string()) as HostDefined),
+                    Some(std::rc::Rc::new(module_key.clone()) as HostDefined),
                     #[cfg(feature = "jsx")]
                     is_jsx_specifier(file.get_path())
                         .then_some(self.host_hooks.jsx_import_source.as_deref())
@@ -724,7 +725,7 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
                 })?;
 
                 self.host_hooks
-                    .remember_module(agent, file.module_key(), module, gc.nogc());
+                    .remember_module(agent, module_key, module, gc.nogc());
                 let evaluation = agent
                     .run_module_keeping_promise(module.unbind(), None, gc.reborrow())
                     .unbind()
