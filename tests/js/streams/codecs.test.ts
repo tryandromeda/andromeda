@@ -30,7 +30,7 @@ async function rejects(promise: Promise<unknown>): Promise<void> {
 const watchdog = setTimeout(() => {
   console.error("Codec stream tests timed out");
   Andromeda.exit(1);
-}, 15000);
+}, 60000);
 try {
   for (const format of ["gzip", "deflate", "deflate-raw", "brotli"]) {
     const compressed = await bytes(

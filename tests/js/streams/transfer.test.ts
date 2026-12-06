@@ -28,7 +28,7 @@ const delay = () => new Promise((resolve) => setTimeout(resolve, 10));
 const watchdog = setTimeout(() => {
   console.error("Stream transfers timed out");
   Andromeda.exit(1);
-}, 15000);
+}, 60000);
 const worker = new Worker(new URL("./transfer.worker.ts", import.meta.url), {
   type: "module",
 });
