@@ -14,8 +14,7 @@ use nova_vm::{
 };
 
 use crate::{
-    ExtensionHostData, ModuleLoader, ModuleResult, OpsStorage, RuntimeError,
-    exit_with_parse_errors, print_enhanced_error,
+    ExtensionHostData, ModuleLoader, ModuleResult, OpsStorage, RuntimeError, RuntimeResult,
 };
 
 mod resolve;
@@ -126,7 +125,12 @@ impl ExtensionSet {
 
 #[hotpath::measure_all]
 impl ExtensionSet {
-    pub fn install(&mut self, agent: &mut Agent, global_object: Object, mut gc: GcScope<'_, '_>) {
+    pub fn install(
+        &mut self,
+        agent: &mut Agent,
+        global_object: Object,
+        mut gc: GcScope<'_, '_>,
+    ) -> RuntimeResult<()> {
         let operations =
             OrdinaryObject::create_empty_object(agent, gc.nogc()).scope(agent, gc.nogc());
         let property_key = PropertyKey::from_static_str(agent, "__andromeda__", gc.nogc());
@@ -143,20 +147,35 @@ impl ExtensionSet {
                 },
                 gc.reborrow(),
             )
-            .expect("extension operations must be installed before user code");
+            .unbind()
+            .ok()
+            .filter(|defined| *defined)
+            .ok_or_else(|| {
+                RuntimeError::extension_error(
+                    "__andromeda__",
+                    "Could not install the native operations object",
+                )
+                .boxed()
+            })?;
 
         for extension in &mut self.extensions {
-            extension.install_native(agent, global_object, operations.get(agent).into(), &mut gc);
+            extension.install_native(
+                agent,
+                global_object,
+                operations.get(agent).into(),
+                &mut gc,
+            )?;
         }
         for extension in &self.extensions {
-            extension.run_bootstrap(agent, &mut gc);
+            extension.run_bootstrap(agent, &mut gc)?;
         }
+        Ok(())
     }
 }
 
 #[hotpath::measure_all]
 impl Extension {
-    fn run_bootstrap(&self, agent: &mut Agent, gc: &mut GcScope<'_, '_>) {
+    fn run_bootstrap(&self, agent: &mut Agent, gc: &mut GcScope<'_, '_>) -> RuntimeResult<()> {
         for (idx, file_source) in self.files.iter().enumerate() {
             let specifier = format!("<ext:{}:{}>", self.id, idx);
             let source_text = nova_vm::ecmascript::String::from_str(agent, file_source, gc.nogc());
@@ -171,14 +190,20 @@ impl Extension {
                 gc.nogc(),
             ) {
                 Ok(module) => module,
-                Err(diagnostics) => exit_with_parse_errors(diagnostics, &specifier, file_source),
+                Err(diagnostics) => {
+                    return RuntimeError::parse_error(diagnostics, specifier, *file_source)
+                        .into_result();
+                }
             };
 
             let root = Global::new(agent, module.unbind());
             let host_data = agent
                 .get_host_data()
                 .downcast_ref::<ExtensionHostData>()
-                .expect("extension host data must match the runtime");
+                .ok_or_else(|| {
+                    RuntimeError::extension_error(self.id, "Extension host data is unavailable")
+                        .boxed()
+                })?;
             // Preserve module indices until Nova updates cycle roots during compaction.
             host_data.extension_module_roots.borrow_mut().push(root);
 
@@ -192,10 +217,10 @@ impl Extension {
                     .as_str(agent)
                     .unwrap_or("<non-string error>")
                     .to_string();
-                let err = RuntimeError::runtime_error(message);
-                print_enhanced_error(&err);
+                return RuntimeError::extension_error(self.id, message).into_result();
             }
         }
+        Ok(())
     }
 
     fn install_native(
@@ -204,7 +229,7 @@ impl Extension {
         global_object: Object,
         andromeda_object: Object,
         gc: &mut GcScope<'_, '_>,
-    ) {
+    ) -> RuntimeResult<()> {
         for op in &self.ops {
             let function = create_builtin_function(
                 agent,
@@ -214,38 +239,41 @@ impl Extension {
             );
             function.unbind();
             let property_key = PropertyKey::from_static_str(agent, op.name, gc.nogc());
-            if op.global {
+            let target = if op.global {
                 global_object
-                    .internal_define_own_property(
-                        agent,
-                        property_key.unbind(),
-                        PropertyDescriptor {
-                            value: Some(Value::from(function).unbind()),
-                            ..Default::default()
-                        },
-                        gc.reborrow(),
-                    )
-                    .unwrap();
             } else {
                 andromeda_object
-                    .internal_define_own_property(
-                        agent,
-                        property_key.unbind(),
-                        PropertyDescriptor {
-                            value: Some(Value::from(function).unbind()),
-                            ..Default::default()
-                        },
-                        gc.reborrow(),
-                    )
-                    .unwrap();
+            };
+            let defined = target
+                .internal_define_own_property(
+                    agent,
+                    property_key.unbind(),
+                    PropertyDescriptor {
+                        value: Some(Value::from(function).unbind()),
+                        ..Default::default()
+                    },
+                    gc.reborrow(),
+                )
+                .unbind();
+            if !matches!(defined, Ok(true)) {
+                return RuntimeError::extension_error(
+                    self.id,
+                    format!("Could not install native operation '{}'", op.name),
+                )
+                .into_result();
             }
         }
 
         if let Some(storage_hook) = self.storage.take() {
-            let host_data = agent.get_host_data();
-            let host_data: &ExtensionHostData = host_data.downcast_ref().unwrap();
-            let mut storage = host_data.storage.borrow_mut();
-            (storage_hook)(&mut storage)
+            let host_data = agent
+                .get_host_data()
+                .downcast_ref::<ExtensionHostData>()
+                .ok_or_else(|| {
+                    RuntimeError::extension_error(self.id, "Extension host data is unavailable")
+                        .boxed()
+                })?;
+            storage_hook(&mut host_data.storage.borrow_mut());
         }
+        Ok(())
     }
 }

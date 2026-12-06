@@ -65,7 +65,7 @@ owo-colors = "4.3.0"
 oxc_ast = "0.124.0"
 oxc_allocator = "0.124.0"
 oxc_diagnostics = "0.124.0"
-oxc-miette = { version = "2.7.1", features = ["fancy"] }
+oxc-miette = "2.7.1"
 oxc_parser = "0.124.0"
 oxc_span = "0.124.0"
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "ecdh", "pkcs8", "std"] }

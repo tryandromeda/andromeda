@@ -16,8 +16,8 @@ use std::{
 use nova_vm::{
     ecmascript::{
         AbstractModule, Agent, AgentOptions, ExceptionType, GcAgent, GraphLoadingStateRecord,
-        HostDefined, HostHooks, Job, JsError, JsResult, ModuleRequest, Object, OrdinaryObject,
-        Promise, PromiseRejectionTrackerOperation, PropertyKey, Realm, RealmRoot, Referrer,
+        HostDefined, HostHooks, Job, JsError, ModuleRequest, Object, OrdinaryObject, Promise,
+        PromiseRejectionTrackerOperation, PropertyKey, Realm, RealmRoot, Referrer,
         SourceTextModule, String as NovaString, Value, finish_loading_imported_module,
         parse_module, parse_script, script_evaluation,
     },
@@ -26,7 +26,6 @@ use nova_vm::{
 
 use crate::{
     Extension, ExtensionSet, HostData, MacroTask, RuntimeError, RuntimeResult, TaskContext,
-    exit_with_parse_errors,
     extension::ExtensionModuleLoader,
     module::{ImportMap, ModuleLoader, absolute_referrer},
 };
@@ -82,8 +81,7 @@ pub struct RuntimeHostHooks<UserMacroTask> {
     extension_modules: ExtensionModuleLoader,
     #[cfg(feature = "jsx")]
     pub(crate) jsx_import_source: Option<String>,
-    /// Net count of rejected promises with no handler yet (up on `Reject`,
-    /// down on `Handle`). `Runtime::run` exits non-zero if it's nonzero once drained.
+    /// Number of rejected promises with no handler yet.
     pub(crate) unhandled_rejection_count: Cell<i64>,
 }
 
@@ -225,8 +223,7 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
         self.host_data.has_pending_tasks()
     }
 
-    /// Whether promise jobs left a rejection without a handler. Embedders can
-    /// report this without entering the CLI's process-exiting `Runtime::run` loop.
+    /// Whether promise jobs left a rejection without a handler.
     pub fn has_unhandled_rejections(&self) -> bool {
         self.unhandled_rejection_count.get() > 0
     }
@@ -641,15 +638,17 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
         let create_global_this_value: Option<
             for<'a> fn(&mut Agent, GcScope<'a, '_>) -> Object<'a>,
         > = None;
+        let mut installation = Ok(());
         let realm_root = agent.create_realm(
             create_global_object,
             create_global_this_value,
             Some(
                 |agent: &mut Agent, global_object: Object<'_>, gc: GcScope<'_, '_>| {
-                    extensions.install(agent, global_object, gc);
+                    installation = extensions.install(agent, global_object, gc);
                 },
             ),
         );
+        installation?;
 
         config.extensions = extensions.into_extensions();
         Ok(Self {
@@ -660,72 +659,54 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
         })
     }
 
-    /// Run the Runtime with the specified configuration.
+    /// Run the configured scripts and return failures without terminating the host.
     pub fn run(mut self) -> RuntimeOutput {
-        // Load the builtins js sources
+        let result = self.run_scripts();
+        RuntimeOutput {
+            agent: self.agent,
+            realm_root: self.realm_root,
+            result,
+            diagnostics: self.host_hooks.host_data.take_diagnostics(),
+        }
+    }
+
+    fn run_scripts(&mut self) -> Result<Value<'static>, RuntimeFailure> {
         self.agent.run_in_realm(&self.realm_root, |agent, mut gc| {
             for builtin in &self.config.builtins {
                 let realm = agent.current_realm(gc.nogc());
                 let source_text = NovaString::from_str(agent, builtin, gc.nogc());
-                let script = match parse_script(
+                let script = parse_script(
                     agent,
                     source_text,
                     realm,
                     !self.config.no_strict,
                     None,
                     gc.nogc(),
-                ) {
-                    Ok(script) => script,
-                    Err(diagnostics) => exit_with_parse_errors(diagnostics, "<runtime>", builtin),
-                };
-                let eval_result = script_evaluation(agent, script.unbind(), gc.reborrow()).unbind();
-                match eval_result {
-                    Ok(_) => (),
-                    Err(e) => {
-                        let error_value = e.value();
-                        let message = error_value
-                            .string_repr(agent, gc.reborrow())
-                            .as_str(agent)
-                            .unwrap_or("<non-string error>")
-                            .to_string();
-                        println!("Error in runtime: {message}");
-                    }
-                }
+                )
+                .map_err(|diagnostics| {
+                    RuntimeError::parse_error(diagnostics, "<runtime>", *builtin).boxed()
+                })?;
+                script_evaluation(agent, script.unbind(), gc.reborrow())
+                    .unbind()
+                    .map_err(RuntimeFailure::JavaScript)?;
             }
-        });
-        let mut result = JsResult::Ok(Value::Null);
+            Ok::<_, RuntimeFailure>(())
+        })?;
 
-        // Validate all files before execution
         for file in &self.config.files {
-            if let Err(error) = file.validate() {
-                eprintln!("File validation error for {}: {}", file.get_path(), error);
-                std::process::exit(1);
-            }
+            file.validate()?;
         }
 
-        // Entry modules still evaluating (top-level await): watched below so
-        // an error thrown after their first `await` is reported, not lost.
         let mut entry_promises: Vec<Global<Value<'static>>> = Vec::new();
-
-        // Fetch the runtime mod.ts file using a macro and add it to the paths
         for file in &self.config.files {
-            let file_content = match file.read() {
-                Ok(content) => content,
-                Err(error) => {
-                    eprintln!("Failed to read file {}: {}", file.get_path(), error);
-                    std::process::exit(1);
-                }
-            };
-
+            let file_content = file.read()?;
             if file_content.trim().is_empty() {
-                eprintln!("Warning: File {} is empty", file.get_path());
                 continue;
             }
-            result = self.agent.run_in_realm(&self.realm_root, |agent, mut gc| {
-                let source_text = NovaString::from_string(agent, file_content, gc.nogc());
+            self.agent.run_in_realm(&self.realm_root, |agent, mut gc| {
+                let source_text = NovaString::from_str(agent, &file_content, gc.nogc());
                 let realm = agent.current_realm(gc.nogc());
-
-                let module = match parse_module(
+                let module = parse_module(
                     agent,
                     source_text,
                     realm,
@@ -737,87 +718,43 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
                     #[cfg(not(feature = "jsx"))]
                     None,
                     gc.nogc(),
-                ) {
-                    Ok(module) => {
-                        // The entry module is in the map too, so a module
-                        // that imports it back gets this same instance.
-                        self.host_hooks.remember_module(
-                            agent,
-                            file.module_key(),
-                            module,
-                            gc.nogc(),
-                        );
-                        module
-                    }
-                    Err(errors) => exit_with_parse_errors(
-                        errors,
-                        file.get_path(),
-                        source_text
-                            .as_str(agent)
-                            .expect("String is not valid UTF-8"),
-                    ),
-                };
+                )
+                .map_err(|errors| {
+                    RuntimeError::parse_error(errors, file.get_path(), file_content).boxed()
+                })?;
 
+                self.host_hooks
+                    .remember_module(agent, file.module_key(), module, gc.nogc());
                 let evaluation = agent
                     .run_module_keeping_promise(module.unbind(), None, gc.reborrow())
-                    .unbind();
-                if let Ok(Value::Promise(promise)) = evaluation {
+                    .unbind()
+                    .map_err(RuntimeFailure::JavaScript)?;
+                if let Value::Promise(promise) = evaluation {
                     entry_promises.push(Global::new(agent, Value::Promise(promise)));
                 }
-                evaluation.map(|_| Value::Null)
-            });
-        }
-
-        // A top-level-await module fails by rejecting its evaluation promise, not with
-        // an `Err`. Drain once so a rejection on the first microtask tick registers too.
-        while let Some(job) = self.host_hooks.pop_promise_job() {
-            let _ = self.agent.run_in_realm(&self.realm_root, |agent, mut gc| {
-                job.run(agent, gc.reborrow()).unbind().map(|_| Value::Null)
-            });
-        }
-        if let Some(error) = self.entry_rejection(&entry_promises) {
-            return RuntimeOutput {
-                agent: self.agent,
-                realm_root: self.realm_root,
-                result: Err(error),
-            };
-        }
-        // A module that threw synchronously also leaves its rejected evaluation
-        // promise in the rejection count, so report the real error first.
-        if result.is_err() {
-            return RuntimeOutput {
-                agent: self.agent,
-                realm_root: self.realm_root,
-                result,
-            };
-        }
-        if self.host_hooks.unhandled_rejection_count.get() > 0 {
-            eprintln!(
-                "Uncaught (in promise) — a promise was rejected during startup and nothing \
-                 handled it. Add a `.catch()` (or `try`/`catch` around the `await`) to see \
-                 and handle the error."
-            );
-            std::process::exit(1);
+                Ok::<_, RuntimeFailure>(())
+            })?;
         }
 
         loop {
-            // Drain any timeout jobs whose deadlines have passed
             self.host_hooks.drain_ready_timeout_jobs();
 
             while let Some(job) = self.host_hooks.pop_promise_job() {
-                result = self.agent.run_in_realm(&self.realm_root, |agent, mut gc| {
-                    job.run(agent, gc.reborrow()).unbind().map(|_| Value::Null)
-                });
-                // Running a job may have caused timeout deadlines to pass
+                self.agent
+                    .run_in_realm(&self.realm_root, |agent, mut gc| {
+                        job.run(agent, gc.reborrow()).unbind().map(|_| ())
+                    })
+                    .map_err(RuntimeFailure::JavaScript)?;
                 self.host_hooks.drain_ready_timeout_jobs();
             }
 
-            // An entry module that threw after its first `await` is uncaught too
-            if !entry_promises.is_empty()
-                && let Some(error) = self.entry_rejection(&entry_promises)
-            {
-                result = Err(error);
-                break;
+            if let Some(error) = self.entry_rejection(&entry_promises) {
+                return Err(RuntimeFailure::JavaScript(error));
+            }
+            if self.host_hooks.has_unhandled_rejections() {
+                return Err(RuntimeError::runtime_error("Unhandled promise rejection")
+                    .boxed()
+                    .into());
             }
 
             // Pump any extension-owned event loop (e.g. winit) before we
@@ -862,11 +799,7 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             }
         }
 
-        RuntimeOutput {
-            agent: self.agent,
-            realm_root: self.realm_root,
-            result,
-        }
+        Ok(Value::Null)
     }
 
     /// The error an entry module's evaluation rejected with, if any has.
@@ -943,8 +876,21 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
     }
 }
 
+#[derive(Debug)]
+pub enum RuntimeFailure {
+    Diagnostic(Box<RuntimeError>),
+    JavaScript(JsError<'static>),
+}
+
+impl From<Box<RuntimeError>> for RuntimeFailure {
+    fn from(error: Box<RuntimeError>) -> Self {
+        Self::Diagnostic(error)
+    }
+}
+
 pub struct RuntimeOutput {
     pub agent: GcAgent,
     pub realm_root: RealmRoot,
-    pub result: JsResult<'static, Value<'static>>,
+    pub result: Result<Value<'static>, RuntimeFailure>,
+    pub diagnostics: Vec<RuntimeError>,
 }

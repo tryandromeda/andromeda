@@ -138,10 +138,7 @@ enum ConfigFileFormat {
 
 #[hotpath::main(percentiles = [50, 95, 99], limit = 10)]
 fn main() {
-    // Initialize beautiful error reporting from CLI
     init_error_reporting();
-    // Also initialize the enhanced error reporting from core
-    andromeda_core::ErrorReporter::init();
 
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()

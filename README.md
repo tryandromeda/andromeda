@@ -24,7 +24,7 @@ A host selects extensions in `RuntimeConfig`. An extension can register JavaScri
 
 An embedder can depend on Core and only the extension crates it needs, such as `andromeda-ext-fs` or `andromeda-ext-process`. Extension constructors do not depend on the host's custom event type. A host that enables workers supplies their profile.
 
-Core does not install a default profile or a global `Andromeda` object.
+Core does not install a default profile or a global `Andromeda` object. `Runtime::try_new` returns startup diagnostics, and `Runtime::run` returns structured failures or JavaScript exceptions along with any non-fatal diagnostics. The host chooses how to report them.
 
 ### Import host capabilities
 

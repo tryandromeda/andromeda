@@ -7,7 +7,7 @@ use crate::error::{CliResult, read_file_with_context};
 use crate::loader::demo_module_loader;
 use crate::profile;
 use andromeda_core::{
-    ErrorReporter, HostData, ImportMap, Runtime, RuntimeConfig, RuntimeError, RuntimeFile,
+    HostData, ImportMap, Runtime, RuntimeConfig, RuntimeError, RuntimeFailure, RuntimeFile,
 };
 
 /// Run a single Andromeda file
@@ -122,6 +122,9 @@ pub fn run_with_reload(
     )?;
 
     let mut runtime_output = runtime.run();
+    for diagnostic in runtime_output.diagnostics {
+        crate::error::print_error(diagnostic.into());
+    }
 
     match runtime_output.result {
         Ok(result) => {
@@ -130,8 +133,8 @@ pub fn run_with_reload(
             }
             Ok(())
         }
-        Err(error) => {
-            // Extract detailed error information from Nova
+        Err(RuntimeFailure::Diagnostic(error)) => Err(error.into()),
+        Err(RuntimeFailure::JavaScript(error)) => {
             let error_message =
                 runtime_output
                     .agent
@@ -139,9 +142,8 @@ pub fn run_with_reload(
                         error
                             .value()
                             .string_repr(agent, gc)
-                            .as_str(agent)
-                            .expect("String is not valid UTF-8")
-                            .to_string()
+                            .to_string_lossy(agent)
+                            .into_owned()
                     });
 
             // Try to get the first file from our runtime files to show source context
@@ -173,19 +175,16 @@ pub fn run_with_reload(
                 };
 
                 RuntimeError::runtime_error_with_location(
-                    error_message.clone(),
+                    error_message,
                     content.clone(),
                     path.clone(),
                     source_span,
                 )
             } else {
-                RuntimeError::runtime_error(error_message.clone())
+                RuntimeError::runtime_error(error_message)
             };
 
-            ErrorReporter::print_error(&enhanced_error);
-
-            // Exit directly instead of returning another error to avoid double printing
-            std::process::exit(1);
+            Err(enhanced_error.into())
         }
     }
 }

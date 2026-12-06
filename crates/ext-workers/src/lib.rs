@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 
 use andromeda_core::{
     Extension, ExtensionHostData, ExtensionOp, HostData, ModuleLoader, OpsStorage, Runtime,
-    RuntimeConfig, TaskContext,
+    RuntimeConfig, RuntimeFailure, TaskContext,
 };
 use nova_vm::{
     ecmascript::{
@@ -709,8 +709,33 @@ fn run_worker_thread(
         return;
     }
 
-    // Run the worker's main loop. Nova will return RuntimeOutput at end.
-    let _ = runtime.run();
+    let mut output = runtime.run();
+    let failure = match output.result {
+        Ok(_) => None,
+        Err(RuntimeFailure::Diagnostic(error)) => Some(error.to_string()),
+        Err(RuntimeFailure::JavaScript(error)) => {
+            Some(output.agent.run_in_realm(&output.realm_root, |agent, gc| {
+                error
+                    .value()
+                    .string_repr(agent, gc)
+                    .to_string_lossy(agent)
+                    .into_owned()
+            }))
+        }
+    };
+    for message in output
+        .diagnostics
+        .into_iter()
+        .map(|error| error.to_string())
+        .chain(failure)
+    {
+        let _ = tx_outbound.send(WorkerOutbound::UncaughtError {
+            message,
+            filename: script_path.clone(),
+            lineno: 0,
+            colno: 0,
+        });
+    }
     clear_leaked_outbound(leaked_host_hooks);
 
     // Mark this worker as terminated.

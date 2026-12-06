@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::process::Stdio;
 
 use andromeda_core::{
-    ErrorReporter, Extension, ExtensionHostData, ExtensionModule, ExtensionOp, ExtensionTask,
-    OpsStorage, RuntimeError,
+    Extension, ExtensionHostData, ExtensionModule, ExtensionOp, ExtensionTask, OpsStorage,
+    RuntimeError,
 };
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, JsResult, PromiseCapability, Value},
@@ -369,7 +369,7 @@ impl CommandExt {
             }
             Err(e) => {
                 let error = RuntimeError::command_error(program, "output", e.to_string());
-                let error_msg = ErrorReporter::format_error(&error);
+                let error_msg = error.to_string();
                 Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
             }
         }
@@ -422,7 +422,7 @@ impl CommandExt {
                 Err(e) => {
                     let error =
                         RuntimeError::command_error(program.clone(), "output", e.to_string());
-                    let error_msg = ErrorReporter::format_error(&error);
+                    let error_msg = error.to_string();
                     macro_task_tx
                         .send(ExtensionTask::RejectPromise(
                             root_value,
@@ -482,7 +482,7 @@ impl CommandExt {
             }
             Err(e) => {
                 let error = RuntimeError::command_error(program, "spawn", e.to_string());
-                let error_msg = ErrorReporter::format_error(&error);
+                let error_msg = error.to_string();
                 Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
             }
         }
@@ -505,7 +505,7 @@ impl CommandExt {
             Err(_) => {
                 let error =
                     RuntimeError::process_error("kill", format!("Invalid process ID: {rid_str}"));
-                let error_msg = ErrorReporter::format_error(&error);
+                let error_msg = error.to_string();
                 return Ok(
                     Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
                 );
@@ -536,7 +536,7 @@ impl CommandExt {
             Ok(()) => Ok(Value::Undefined),
             Err(e) => {
                 let error = RuntimeError::process_error("kill", e);
-                let error_msg = ErrorReporter::format_error(&error);
+                let error_msg = error.to_string();
                 Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
             }
         }

@@ -6,15 +6,19 @@ use std::collections::HashMap;
 use std::io::{Write, stderr, stdout};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use andromeda_core::{
-    ErrorReporter, Extension, ExtensionHostData, ExtensionOp, OpsStorage, RuntimeError,
-};
+use andromeda_core::{Extension, ExtensionHostData, ExtensionOp, OpsStorage, RuntimeError};
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, JsResult, Value},
     engine::{Bindable, GcScope},
 };
 
 /// Storage for console state (timers, counters, group indentation)
+fn report_console_error(agent: &Agent, error: RuntimeError) {
+    if let Some(host) = agent.get_host_data().downcast_ref::<ExtensionHostData>() {
+        host.report_diagnostic(error);
+    }
+}
+
 #[derive(Default)]
 pub struct ConsoleStorage {
     pub timers: HashMap<String, u128>,
@@ -70,11 +74,11 @@ impl ConsoleExt {
                 .as_bytes(),
         ) {
             let error = RuntimeError::runtime_error(format!("Failed to write to stdout: {e}"));
-            ErrorReporter::print_error(&error);
+            report_console_error(agent, error);
         }
         if let Err(e) = stdout().flush() {
             let error = RuntimeError::runtime_error(format!("Failed to flush stdout: {e}"));
-            ErrorReporter::print_error(&error);
+            report_console_error(agent, error);
         }
         Ok(Value::Undefined)
     }
@@ -95,11 +99,11 @@ impl ConsoleExt {
                 .as_bytes(),
         ) {
             let error = RuntimeError::runtime_error(format!("Failed to write to stderr: {e}"));
-            ErrorReporter::print_error(&error);
+            report_console_error(agent, error);
         }
         if let Err(e) = stderr().flush() {
             let error = RuntimeError::runtime_error(format!("Failed to flush stderr: {e}"));
-            ErrorReporter::print_error(&error);
+            report_console_error(agent, error);
         }
         Ok(Value::Undefined)
     }
@@ -385,7 +389,7 @@ impl ConsoleExt {
                         "Console storage missing when querying group indent; defaulting to 0"
                             .to_string(),
                     );
-                    ErrorReporter::print_error(&error);
+                    report_console_error(agent, error);
                     0
                 }
             }
@@ -461,7 +465,7 @@ impl ConsoleExt {
         print!("\x1B[2J\x1B[H");
         if let Err(e) = stdout().flush() {
             let error = RuntimeError::runtime_error(format!("Failed to flush stdout: {e}"));
-            ErrorReporter::print_error(&error);
+            report_console_error(agent, error);
         }
         Ok(Value::Undefined)
     }

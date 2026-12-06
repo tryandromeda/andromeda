@@ -58,6 +58,7 @@ pub struct ExtensionHostData {
     pub(crate) extension_module_roots: RefCell<Vec<Global<SourceTextModule<'static>>>>,
     event_loop_proxy: EventLoopProxy,
     wait_for_tasks: Cell<bool>,
+    diagnostics: RefCell<Vec<RuntimeError>>,
     /// Counter of active macro tasks.
     pub macro_task_count: Arc<AtomicU32>,
     /// Registry of async tasks.
@@ -73,6 +74,7 @@ impl ExtensionHostData {
             extension_module_roots: RefCell::default(),
             event_loop_proxy,
             wait_for_tasks: Cell::new(true),
+            diagnostics: RefCell::default(),
             macro_task_count: Arc::new(AtomicU32::new(0)),
             tasks: RefCell::default(),
             task_count: Arc::default(),
@@ -81,6 +83,15 @@ impl ExtensionHostData {
 
     pub fn event_loop_proxy(&self) -> EventLoopProxy {
         self.event_loop_proxy.clone()
+    }
+
+    /// Record a non-fatal diagnostic for the host to report.
+    pub fn report_diagnostic(&self, error: RuntimeError) {
+        self.diagnostics.borrow_mut().push(error);
+    }
+
+    pub fn take_diagnostics(&self) -> Vec<RuntimeError> {
+        self.diagnostics.take()
     }
 
     /// Let the loop exit without waiting for outstanding background tasks.
@@ -119,19 +130,14 @@ impl ExtensionHostData {
     /// Abort a MacroTask execution given its [TaskId].
     pub fn abort_macro_task(&self, task_id: TaskId) {
         let tasks = self.tasks.borrow();
-        let Some(task) = tasks.get(&task_id) else {
-            eprintln!("abort_macro_task: task {} not found", task_id.index());
-            return;
-        };
-        // Dropping the aborted future releases its count (see spawn_macro_task).
-        task.abort();
+        if let Some(task) = tasks.get(&task_id) {
+            task.abort();
+        }
     }
 
     /// Clear a MacroTask given its [TaskId].
     pub fn clear_macro_task(&self, task_id: TaskId) {
-        if self.tasks.borrow_mut().remove(&task_id).is_none() {
-            eprintln!("clear_macro_task: task {} not found", task_id.index());
-        }
+        self.tasks.borrow_mut().remove(&task_id);
     }
 
     /// Abort a MacroTask execution given its [TaskId] with proper error handling.

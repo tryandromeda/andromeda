@@ -79,18 +79,21 @@ pub fn run_repl_with_config(
     let create_global_this_value: Option<for<'a> fn(&mut Agent, GcScope<'a, '_>) -> Object<'a>> =
         None;
 
+    let mut installation = Ok(());
     let realm = agent.create_realm(
         create_global_object,
         create_global_this_value,
         Some(
             |agent: &mut Agent, global: Object<'_>, mut gc: GcScope<'_, '_>| {
-                extensions.install(agent, global, gc.reborrow());
-                if effective_expose_internals {
+                installation = extensions.install(agent, global, gc.reborrow());
+                if installation.is_ok() && effective_expose_internals {
                     install_internals(agent, global, gc);
                 }
             },
         ),
     );
+
+    installation?;
 
     let welcome_style = Style::new().cyan().bold();
     let version_style = Style::new().dim();
@@ -237,6 +240,9 @@ pub fn run_repl_with_config(
             }
         });
 
+        for diagnostic in host_hooks.host_data.take_diagnostics() {
+            print_error(diagnostic.into());
+        }
         evaluation_count += 1;
         println!();
     }
@@ -265,7 +271,7 @@ fn install_internals(agent: &mut Agent, global: Object, mut gc: GcScope) {
         agent: &mut Agent,
         _this: Value,
         _args: ArgumentsList,
-        gc: GcScope<'gc, '_>,
+        mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         let create_global_object: Option<for<'a> fn(&mut Agent, GcScope<'a, '_>) -> Object<'a>> =
             None;
@@ -282,19 +288,29 @@ fn install_internals(agent: &mut Agent, global: Object, mut gc: GcScope) {
                 ));
             }
         };
+        let mut installation = Ok(());
         let realm = agent
             .create_realm(
                 create_global_object,
                 create_global_this_value,
                 Some(
                     |agent: &mut Agent, global: Object<'_>, mut gc: GcScope<'_, '_>| {
-                        extensions.install(agent, global, gc.reborrow());
-                        install_internals(agent, global, gc);
+                        installation = extensions.install(agent, global, gc.reborrow());
+                        if installation.is_ok() {
+                            install_internals(agent, global, gc);
+                        }
                     },
                 ),
-                gc,
+                gc.reborrow(),
             )
             .unbind();
+        if let Err(error) = installation {
+            return Err(agent.throw_exception(
+                nova_vm::ecmascript::ExceptionType::Error,
+                error.to_string(),
+                gc.into_nogc(),
+            ));
+        }
         Ok(Value::from(realm.global_object(agent)).unbind())
     }
     let obj = OrdinaryObject::create_empty_object(agent, gc.nogc()).unbind();

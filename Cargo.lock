@@ -205,7 +205,6 @@ dependencies = [
  "anymap",
  "hotpath",
  "nova_vm",
- "owo-colors",
  "oxc-miette",
  "oxc_allocator",
  "oxc_ast",

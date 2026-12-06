@@ -101,7 +101,7 @@ andromeda-ext-webidl.workspace = true
 andromeda-ext-window = { workspace = true, optional = true }
 andromeda-ext-workers.workspace = true
 rustls.workspace = true
-oxc-miette.workspace = true
+oxc-miette = { workspace = true, features = ["fancy"] }
 oxc_diagnostics.workspace = true
 owo-colors.workspace = true
 thiserror.workspace = true

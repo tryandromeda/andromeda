@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use andromeda_core::{
-    ErrorReporter, Extension, ExtensionHostData, ExtensionModule, ExtensionOp, OpsStorage,
-    RuntimeError, TaskContext, TaskId, call_callback,
+    Extension, ExtensionHostData, ExtensionModule, ExtensionOp, OpsStorage, RuntimeError,
+    TaskContext, TaskId, call_callback,
 };
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, Array, JsResult, Value},
@@ -184,7 +184,7 @@ impl ProcessExt {
                     "get_cwd",
                     format!("Failed to get current working directory: {e}"),
                 );
-                format!("Error: {}", ErrorReporter::format_error(&error))
+                format!("Error: {error}")
             }
         };
         Ok(
@@ -216,7 +216,7 @@ impl ProcessExt {
                     "UTF-8",
                     format!("Environment variable '{key_str}' contains invalid Unicode"),
                 );
-                let error_msg = ErrorReporter::format_error(&error);
+                let error_msg = error.to_string();
                 Ok(nova_vm::ecmascript::String::from_string(
                     agent,
                     format!("Error: {error_msg}"),
