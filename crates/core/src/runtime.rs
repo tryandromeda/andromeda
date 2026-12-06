@@ -838,6 +838,13 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
 
         // Get the module specifier from the module's host_defined data
         // Convert SourceTextModule to Referrer to access host_defined
+        let path_to_file_url = |path: &std::path::Path| -> String {
+            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if let Ok(url) = url::Url::from_file_path(&canonical) {
+                return url.to_string();
+            }
+            format!("file://{}", canonical.to_string_lossy())
+        };
         let referrer = Referrer::from(module_record);
         let module_url = if let Some(host_defined) = referrer.host_defined(agent) {
             // Try to get the module specifier from host_defined
@@ -846,12 +853,7 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
                 if specifier.starts_with("http://") || specifier.starts_with("https://") {
                     specifier.to_string()
                 } else {
-                    format!(
-                        "file://{}",
-                        std::fs::canonicalize(specifier)
-                            .unwrap_or_else(|_| std::path::PathBuf::from(specifier))
-                            .to_string_lossy()
-                    )
+                    path_to_file_url(std::path::Path::new(specifier))
                 }
             } else if let Some(specifier_string) = host_defined.downcast_ref::<String>() {
                 if specifier_string.starts_with("http://")
@@ -859,26 +861,15 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
                 {
                     specifier_string.clone()
                 } else {
-                    format!(
-                        "file://{}",
-                        std::fs::canonicalize(specifier_string)
-                            .unwrap_or_else(|_| std::path::PathBuf::from(specifier_string))
-                            .to_string_lossy()
-                    )
+                    path_to_file_url(std::path::Path::new(specifier_string))
                 }
             } else {
                 // Fallback to base_path
-                format!(
-                    "file://{}",
-                    self.base_path.join("script.js").to_string_lossy()
-                )
+                path_to_file_url(&self.base_path.join("script.js"))
             }
         } else {
             // Fallback to base_path
-            format!(
-                "file://{}",
-                self.base_path.join("script.js").to_string_lossy()
-            )
+            path_to_file_url(&self.base_path.join("script.js"))
         };
 
         let url_value = Value::from_string(agent, module_url, gc);

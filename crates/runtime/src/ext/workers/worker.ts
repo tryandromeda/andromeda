@@ -69,7 +69,11 @@ class Worker {
       ? scriptURL.href
       : String(scriptURL);
     if (url.startsWith("file://")) {
-      url = url.slice("file://".length);
+      url = decodeURIComponent(url.slice("file://".length));
+      // Strip the leading slash before a Windows drive letter such as /C:/...
+      if (/^\/[A-Za-z]:\//.test(url)) {
+        url = url.slice(1);
+      }
     }
 
     this.#id = __andromeda__.op_worker_spawn(
