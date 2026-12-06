@@ -2,190 +2,196 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-interface QueuingStrategy<T = unknown> {
-  highWaterMark?: number;
-  size?(chunk: T): number;
+type TransformState = {
+  readable: ReadableStream;
+  writable: WritableStream;
+  read: ReadState;
+  write: WriteState;
+  transform?: Algorithm;
+  flush?: Algorithm;
+  cancel?: Algorithm;
+  controller: TransformStreamDefaultController;
+  pressure: boolean;
+  pressureChange: Deferred;
+  finished: boolean;
+  finishKind?: "close" | "cancel";
+  finishResult?: Deferred;
+};
+const transforms = new WeakMap<object, TransformState>();
+const transformControllers = new WeakMap<object, TransformState>();
+function transformPressure(state: TransformState, pressure: boolean): void {
+  if (state.pressure === pressure) return;
+  state.pressureChange.resolve();
+  state.pressureChange = deferred();
+  state.pressure = pressure;
 }
-
-/**
- * Implementation of the Streams API TransformStream interface
- * https://streams.spec.whatwg.org/#transformstream
- * https://min-common-api.proposal.wintertc.org/
- */
-
-interface Transformer<I = unknown, O = unknown> {
-  start?(
-    controller: TransformStreamDefaultController<O>,
-  ): void | Promise<void>;
-  transform?(
-    chunk: I,
-    controller: TransformStreamDefaultController<O>,
-  ): void | Promise<void>;
-  flush?(
-    controller: TransformStreamDefaultController<O>,
-  ): void | Promise<void>;
-  readableType?: undefined;
-  writableType?: undefined;
+function errorTransform(state: TransformState, reason: unknown): void {
+  errorRead(state.read, reason);
+  errorWrite(state.write, reason);
+  transformPressure(state, false);
+  state.transform = state.flush = undefined;
 }
-
-/**
- * TransformStreamDefaultController implementation
- */
-class TransformStreamDefaultController<O = unknown> {
-  #readableStreamId: string;
-
-  constructor(readableStreamId: string) {
-    this.#readableStreamId = readableStreamId;
+class TransformStreamDefaultController<O = any> {
+  constructor(..._args: unknown[]) {
+    if (arguments[0] !== internal) throw new TypeError("Illegal constructor");
+    transformControllers.set(this, arguments[1]);
   }
-
   get desiredSize(): number | null {
+    return desiredRead(required(transformControllers, this).read);
+  }
+  enqueue(chunk: O = undefined as O): void {
+    const state = required(transformControllers, this);
+    checkReadable(state.read);
     try {
-      const desiredSizeResult = __andromeda__.internal_stream_get_desired_size(
-        this.#readableStreamId,
-      );
-      const desiredSize = parseInt(desiredSizeResult, 10);
-
-      if (isNaN(desiredSize)) {
-        const state = __andromeda__.internal_stream_get_state(
-          this.#readableStreamId,
-        );
-        const [readableState, , , chunkCount] = state.split(":");
-
-        if (readableState === "closed" || readableState === "errored") {
-          return 0;
-        }
-
-        const chunks = parseInt(chunkCount, 10) || 0;
-        return Math.max(0, 1 - chunks);
-      }
-
-      return desiredSize;
-    } catch {
-      return 1;
+      enqueueRead(state.read, chunk);
+    } catch (reason) {
+      errorTransform(state, reason);
+      throw state.read.state === "errored" ? state.read.error : reason;
     }
+    if (desiredRead(state.read)! <= 0) transformPressure(state, true);
   }
-
-  enqueue(chunk?: O): void {
-    if (chunk !== undefined) {
-      // Convert chunk to bytes string representation
-      let bytesString = "";
-      if (chunk instanceof Uint8Array) {
-        bytesString = Array.from(chunk).join(",");
-      } else if (typeof chunk === "string") {
-        const encoder = new TextEncoder();
-        const bytes = encoder.encode(chunk);
-        bytesString = Array.from(bytes).join(",");
-      } else {
-        // Try to convert to string then to bytes
-        const str = String(chunk);
-        const encoder = new TextEncoder();
-        const bytes = encoder.encode(str);
-        bytesString = Array.from(bytes).join(",");
-      }
-
-      __andromeda__.internal_readable_stream_enqueue(
-        this.#readableStreamId,
-        bytesString,
-      );
-    }
+  error(reason: unknown = undefined): void {
+    errorTransform(required(transformControllers, this), reason);
   }
-
-  error(e?: unknown): void {
-    const errorMessage = e instanceof Error ?
-      e.message :
-      String(e || "Transform stream error");
-    __andromeda__.internal_readable_stream_error(
-      this.#readableStreamId,
-      errorMessage,
-    );
-  }
-
   terminate(): void {
-    __andromeda__.internal_readable_stream_close(this.#readableStreamId);
+    const state = required(transformControllers, this);
+    if (state.read.state === "readable" && !state.read.closeRequested) {
+      closeRead(state.read);
+    }
+    const reason = new TypeError("TransformStream was terminated");
+    errorWrite(state.write, reason);
+    transformPressure(state, false);
+    state.transform = state.flush = undefined;
   }
 }
-
-/**
- * TransformStream implementation
- */
-class TransformStream<I = unknown, O = unknown> {
-  #readable: ReadableStream<O>;
-  #writable: WritableStream<I>;
-  #controller: TransformStreamDefaultController<O>;
-
+class TransformStream<I = any, O = any> {
   constructor(
-    transformer?: Transformer<I, O>,
-    writableStrategy?: QueuingStrategy<I>,
-    readableStrategy?: QueuingStrategy<O>,
+    transformer: any = undefined,
+    writableStrategy: any = undefined,
+    readableStrategy: any = undefined,
   ) {
-    this.#readable = new ReadableStream<O>(undefined, readableStrategy);
-
-    // Get the readable stream ID for the controller
-    // deno-lint-ignore no-explicit-any
-    const readableStreamId = (this.#readable as any)._streamId;
-    this.#controller = new TransformStreamDefaultController<O>(
-      readableStreamId,
-    );
-
-    this.#writable = new WritableStream<I>({
-      start: (controller) => {
-        if (transformer?.start) {
-          try {
-            const result = transformer.start(this.#controller);
-            if (result instanceof Promise) {
-              result.catch((error) => controller.error(error));
-            }
-          } catch (error) {
-            controller.error(error);
-          }
-        }
-      },
-      write: (chunk, controller) => {
-        if (transformer?.transform) {
-          try {
-            const result = transformer.transform(chunk, this.#controller);
-            if (result instanceof Promise) {
-              result.catch((error) => controller.error(error));
-            }
-          } catch (error) {
-            controller.error(error);
-          }
+    const writableSettings = dictionary(writableStrategy);
+    const whwm = writableSettings.highWaterMark;
+    const wsize = method(writableSettings, "size");
+    const readableSettings = dictionary(readableStrategy);
+    const rhwm = readableSettings.highWaterMark;
+    const rsize = method(readableSettings, "size");
+    const target = dictionary(transformer);
+    const cancel = method(target, "cancel");
+    const flush = method(target, "flush");
+    const readableType = target.readableType;
+    const start = method(target, "start");
+    const transform = method(target, "transform");
+    const writableType = target.writableType;
+    if (readableType !== undefined || writableType !== undefined) {
+      throw new RangeError("Transform stream types must be undefined");
+    }
+    const startResult = deferred();
+    const state = {
+      transform,
+      flush,
+      cancel,
+      pressure: true,
+      pressureChange: deferred(),
+      finished: false,
+    } as TransformState;
+    state.controller = new TransformStreamDefaultController(internal, state);
+    const finish = (reason: unknown, fromReadable: boolean): Promise<void> => {
+      if (state.finished) {
+        return state.finishKind === "close"
+          ? promiseResolve()
+          : state.finishResult!.promise;
+      }
+      state.finished = true;
+      state.finishKind = "cancel";
+      const result = state.finishResult = deferred(true);
+      const hasCancel = state.cancel !== undefined;
+      const cancellation = call(state.cancel, target, [reason]);
+      state.transform = state.flush = state.cancel = undefined;
+      upon(cancellation, () => {
+        if (
+          hasCancel && fromReadable &&
+          (state.write.state === "erroring" || state.write.state === "errored")
+        ) {
+          result.reject(state.write.error);
+        } else if (
+          hasCancel && !fromReadable && state.read.state === "errored"
+        ) {
+          result.reject(state.read.error);
         } else {
-          this.#controller.enqueue(chunk as unknown as O);
+          errorTransform(state, reason);
+          result.resolve();
+        }
+      }, (error) => {
+        errorTransform(state, error);
+        result.reject(error);
+      });
+      return result.promise;
+    };
+    state.readable = new ReadableStream<O>({
+      start() {
+        return startResult.promise;
+      },
+      pull() {
+        transformPressure(state, false);
+        return state.pressureChange.promise;
+      },
+      cancel: (reason: unknown) => finish(reason, true),
+    }, { highWaterMark: highWaterMark(rhwm, 0), size: rsize });
+    state.read = readStates.get(state.readable)!;
+    state.writable = new WritableStream<I>({
+      start() {
+        return startResult.promise;
+      },
+      async write(chunk: I) {
+        if (state.pressure) await state.pressureChange.promise;
+        if (
+          state.write.state === "erroring" || state.write.state === "errored"
+        ) throw state.write.error;
+        try {
+          if (state.transform) {
+            await call(state.transform, target, [chunk, state.controller]);
+          } else state.controller.enqueue(chunk as unknown as O);
+        } catch (error) {
+          errorTransform(state, error);
+          throw error;
         }
       },
-      close: () => {
-        if (transformer?.flush) {
-          try {
-            const result = transformer.flush(this.#controller);
-            if (result instanceof Promise) {
-              result.finally(() => this.#controller.terminate());
-            } else {
-              this.#controller.terminate();
-            }
-          } catch (error) {
-            this.#controller.error(error);
+      async close() {
+        if (state.finished) {
+          await state.finishResult!.promise;
+          return;
+        }
+        state.finished = true;
+        state.finishKind = "close";
+        state.finishResult = deferred(true);
+        try {
+          await call(state.flush, target, [state.controller]);
+          state.transform = state.flush = undefined;
+          if (state.read.state === "errored") throw state.read.error;
+          if (state.read.state === "readable" && !state.read.closeRequested) {
+            closeRead(state.read);
           }
-        } else {
-          this.#controller.terminate();
+          state.finishResult.resolve();
+        } catch (error) {
+          errorTransform(state, error);
+          state.finishResult.reject(error);
+          throw error;
         }
       },
-      abort: () => {
-        this.#controller.error(new Error("Transform stream aborted"));
-      },
-    }, writableStrategy);
+      abort: (reason: unknown) => finish(reason, false),
+    }, { highWaterMark: highWaterMark(whwm, 1), size: wsize });
+    state.write = writeStates.get(state.writable)!;
+    transforms.set(this, state);
+    const result = start === undefined
+      ? undefined
+      : apply(start, target, [state.controller]);
+    startResult.resolve(result);
   }
-
   get readable(): ReadableStream<O> {
-    return this.#readable;
+    return required(transforms, this).readable;
   }
-
   get writable(): WritableStream<I> {
-    return this.#writable;
+    return required(transforms, this).writable;
   }
 }
-
-// @ts-ignore globalThis is not readonly
-globalThis.TransformStream = TransformStream;
-// @ts-ignore globalThis is not readonly
-globalThis.TransformStreamDefaultController = TransformStreamDefaultController;

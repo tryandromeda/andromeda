@@ -29,6 +29,24 @@ interface Transferable {
 /**
  * Create a DataCloneError DOMException
  */
+const cloneTypedArrays = new Map([
+  ["Int8Array", Int8Array],
+  ["Uint8Array", Uint8Array],
+  ["Uint8ClampedArray", Uint8ClampedArray],
+  ["Int16Array", Int16Array],
+  ["Uint16Array", Uint16Array],
+  ["Int32Array", Int32Array],
+  ["Uint32Array", Uint32Array],
+  ["Float32Array", Float32Array],
+  ["Float64Array", Float64Array],
+  ["BigInt64Array", BigInt64Array],
+  ["BigUint64Array", BigUint64Array],
+] as [string, any][]);
+const cloneTypedArrayName = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  Symbol.toStringTag,
+)!.get!;
+
 function createDataCloneError(message: string) {
   return new DOMException(message, "DataCloneError");
 }
@@ -36,8 +54,12 @@ function createDataCloneError(message: string) {
 /**
  * Check if a value is transferable
  */
+function streamTransferHooks(): any {
+  return (globalThis as any).__andromeda_stream_transfer;
+}
+
 function isTransferable(value: any): value is Transferable {
-  return value instanceof ArrayBuffer;
+  return value instanceof ArrayBuffer || !!streamTransferHooks()?.kind(value);
 }
 
 /**
@@ -90,6 +112,12 @@ function structuredSerialize(
     }
 
     if (
+      typeof val === "number" && (!Number.isFinite(val) || Object.is(val, -0))
+    ) {
+      return { type: "number", value: Object.is(val, -0) ? "-0" : String(val) };
+    }
+
+    if (
       val === null ||
       val === undefined ||
       typeof val === "boolean" ||
@@ -113,6 +141,17 @@ function structuredSerialize(
 
     const id = memory.size;
     memory.set(val, id);
+
+    if (streamTransferHooks()?.kind(val)) {
+      if (!transferSet.has(val)) {
+        throw createDataCloneError("Streams must be transferred");
+      }
+      return {
+        type: "TransferredStream",
+        id,
+        transferIndex: transferList.indexOf(val),
+      };
+    }
 
     if (val instanceof Boolean) {
       return { type: "Boolean", id, value: val.valueOf() };
@@ -179,7 +218,7 @@ function structuredSerialize(
         return {
           type: "TypedArray",
           id,
-          constructor: val.constructor.name,
+          constructor: Reflect.apply(cloneTypedArrayName, val, []),
           buffer,
           byteOffset: val.byteOffset,
           length: typedArray.length,
@@ -203,12 +242,25 @@ function structuredSerialize(
       return { type: "Set", id, values };
     }
 
+    if (val instanceof DOMException) {
+      return { type: "DOMException", id, name: val.name, message: val.message };
+    }
     if (val instanceof Error) {
+      const message = Object.getOwnPropertyDescriptor(val, "message");
+      const names = [
+        "Error",
+        "EvalError",
+        "RangeError",
+        "ReferenceError",
+        "SyntaxError",
+        "TypeError",
+        "URIError",
+      ];
       return {
         type: "Error",
         id,
-        name: val.name,
-        message: val.message,
+        name: names.includes(val.name) ? val.name : "Error",
+        message: message && "value" in message ? String(message.value) : "",
         stack: val.stack,
       };
     }
@@ -276,6 +328,8 @@ function structuredDeserialize(
       return memory.get(serialized.id);
     }
 
+    if (serialized.type === "number") return Number(serialized.value);
+
     if (serialized.type === "primitive") {
       return serialized.value;
     }
@@ -289,6 +343,10 @@ function structuredDeserialize(
       let result: any;
 
       switch (serialized.type) {
+        case "TransferredStream":
+          result = transferredValues[serialized.transferIndex];
+          if (!result) throw createDataCloneError("Missing transferred stream");
+          break;
         case "Boolean":
           result = new Boolean(serialized.value);
           break;
@@ -353,9 +411,7 @@ function structuredDeserialize(
         }
         case "TypedArray": {
           const arrayBuffer = deserializeInternal(serialized.buffer);
-          const Constructor = globalThis[
-            serialized.constructor as keyof typeof globalThis
-          ] as any;
+          const Constructor = cloneTypedArrays.get(serialized.constructor);
           result = new Constructor(
             arrayBuffer,
             serialized.byteOffset,
@@ -377,6 +433,9 @@ function structuredDeserialize(
             result.add(deserializeInternal(value));
           }
           return result;
+        case "DOMException":
+          result = new DOMException(serialized.message, serialized.name);
+          break;
         case "Error": {
           const ErrorConstructor = globalThis[
             serialized.name as keyof typeof globalThis
@@ -421,94 +480,114 @@ function structuredDeserialize(
 /**
  * The structuredClone() method creates a deep clone of a given value using the structured clone algorithm.
  */
+function validateTransferList(transfer: Transferable[]): void {
+  const seen = new Set();
+  for (const value of transfer) {
+    if (!isTransferable(value) || seen.has(value)) {
+      throw createDataCloneError("Invalid or duplicate transferable");
+    }
+    seen.add(value);
+    if (
+      value instanceof ArrayBuffer &&
+      __andromeda__.internal_is_detached_array_buffer(value)
+    ) {
+      throw createDataCloneError("Cannot transfer a detached ArrayBuffer");
+    }
+  }
+  streamTransferHooks()?.validate(transfer);
+}
+
+function serializeForTransport(
+  value: any,
+  transfer: Transferable[],
+  transport: any,
+  localValues?: any[],
+): { json: string; sharedValues: any[] } {
+  transfer = [...transfer];
+  validateTransferList(transfer);
+  const serialized = structuredSerialize(value, transfer);
+  validateTransferList(transfer);
+  const packet = JSON.parse(serialized.json);
+  const activation: (() => void)[] = [];
+  packet.transfers = transfer.map((value, index) => {
+    if (value instanceof ArrayBuffer) {
+      const buffer = __andromeda__.internal_transfer_array_buffer(value);
+      if (localValues) {
+        localValues[index] = buffer;
+        return { kind: "localBuffer", index };
+      }
+      return { kind: "buffer", bytes: Array.from(new Uint8Array(buffer)) };
+    }
+    return streamTransferHooks().export(value, transport, activation);
+  });
+  const result = {
+    json: JSON.stringify(packet),
+    sharedValues: serialized.sharedValues,
+  };
+  for (const activate of activation) activate();
+  return result;
+}
+function deserializeFromTransport(
+  payload: string,
+  transferredValues: any[],
+  sharedValues: any[],
+  transport: any,
+): any {
+  const packet = JSON.parse(payload);
+  if (packet.transfers) {
+    const localValues = transferredValues;
+    transferredValues = packet.transfers.map((descriptor: any) =>
+      descriptor.kind === "localBuffer"
+        ? localValues[descriptor.index]
+        : descriptor.kind === "buffer"
+        ? new Uint8Array(descriptor.bytes).buffer
+        : streamTransferHooks().import(descriptor, transport)
+    );
+  }
+  return structuredDeserialize(payload, transferredValues, sharedValues);
+}
 function structuredClone<T = any>(
   value: T,
   options: StructuredSerializeOptions = {},
 ): T {
-  const transferList = options.transfer || [];
-
-  for (const transferable of transferList) {
-    if (isSharedArrayBuffer(transferable)) {
-      throw createDataCloneError(
-        "SharedArrayBuffer objects cannot be transferred",
-      );
-    }
-    if (!isTransferable(transferable)) {
-      throw createDataCloneError("Value in transfer list is not transferable");
-    }
-  }
-
-  const transferSet = new Set(transferList);
-  if (transferSet.size !== transferList.length) {
-    throw createDataCloneError("Transfer list contains duplicate values");
-  }
-  try {
-    if (transferList.length > 0) {
-      const { json, sharedValues } = structuredSerialize(value, transferList);
-
-      const transferredValues: any[] = [];
-      for (let i = 0; i < transferList.length; i++) {
-        const transferable = transferList[i];
-        if (transferable instanceof ArrayBuffer) {
-          const transferred = new ArrayBuffer(transferable.byteLength);
-          const transferredView = new Uint8Array(transferred);
-          const originalView = new Uint8Array(transferable);
-
-          for (let j = 0; j < originalView.length; j++) {
-            transferredView[j] = originalView[j];
-          }
-
-          transferredValues.push(transferred);
-        }
-      }
-
-      return structuredDeserialize(json, transferredValues, sharedValues) as T;
-    } else {
-      const { json, sharedValues } = structuredSerialize(value);
-      return structuredDeserialize(json, [], sharedValues) as T;
-    }
-  } catch (error) {
-    if (error instanceof Error && error.name === "DataCloneError") {
-      throw error;
-    }
-    throw createDataCloneError("Failed to clone value");
-  }
+  const transport = streamTransferHooks()?.local;
+  const localValues: any[] = [];
+  const { json, sharedValues } = serializeForTransport(
+    value,
+    options.transfer || [],
+    transport,
+    localValues,
+  );
+  return deserializeFromTransport(
+    json,
+    localValues,
+    sharedValues,
+    transport,
+  ) as T;
 }
 
 // @ts-ignore globalThis is not readonly
 globalThis.structuredClone = structuredClone;
 
-
-(globalThis as any).__andromeda_structured_serialize = function(
+(globalThis as any).__andromeda_structured_serialize = function (
   value: any,
   transfer: Transferable[] = [],
+  transport = streamTransferHooks()?.local,
 ): { json: string; sharedValues: any[] } {
-  for (const t of transfer) {
-    if (isSharedArrayBuffer(t)) {
-      throw createDataCloneError(
-        "SharedArrayBuffer objects cannot be transferred",
-      );
-    }
-    if (!isTransferable(t)) {
-      throw createDataCloneError("Value in transfer list is not transferable");
-    }
-  }
-  const transferSet = new Set(transfer);
-  if (transferSet.size !== transfer.length) {
-    throw createDataCloneError("Transfer list contains duplicate values");
-  }
-  // ArrayBuffer transfer is currently a copy (the validated list is
-  // not forwarded); SharedArrayBuffers are still collected and shared.
-  return structuredSerialize(value, []);
+  return serializeForTransport(value, transfer, transport);
 };
 
-(globalThis as any).__andromeda_structured_deserialize = function(
+(globalThis as any).__andromeda_structured_deserialize = function (
   payload: string,
   transferredValues: any[] = [],
   sharedValues: any[] = [],
+  transport = streamTransferHooks()?.local,
 ): any {
-  if (typeof payload !== "string" || payload.length === 0) {
-    return undefined;
-  }
-  return structuredDeserialize(payload, transferredValues, sharedValues);
+  if (typeof payload !== "string" || payload.length === 0) return undefined;
+  return deserializeFromTransport(
+    payload,
+    transferredValues,
+    sharedValues,
+    transport,
+  );
 };

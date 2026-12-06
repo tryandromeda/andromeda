@@ -87,5 +87,14 @@ class DOMException extends Error {
   }
 }
 
+Object.defineProperty(DOMException, "name", {
+  value: "DOMException",
+  configurable: true,
+});
+Object.defineProperty(DOMException.prototype, Symbol.toStringTag, {
+  value: "DOMException",
+  configurable: true,
+});
+
 // @ts-ignore globalThis is not readonly
 globalThis.DOMException = DOMException;

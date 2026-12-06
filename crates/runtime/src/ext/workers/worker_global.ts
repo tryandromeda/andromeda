@@ -5,8 +5,14 @@
 // deno-lint-ignore-file no-explicit-any
 
 const selfEventTarget = new EventTarget();
+const parentStreamTransport = {
+  prefix: "parent",
+  send(json: string, shared: any[]): void {
+    __andromeda__.op_worker_post_to_parent(json, ...shared);
+  },
+};
 
-(globalThis as any).__andromeda_dispatch_self_event = function(
+(globalThis as any).__andromeda_dispatch_self_event = function (
   kind: string,
   arg1?: string,
   arg2?: unknown,
@@ -14,16 +20,31 @@ const selfEventTarget = new EventTarget();
   if (kind === "message") {
     let data: unknown;
     try {
+      if (
+        (globalThis as any).__andromeda_stream_transfer?.dispatch(
+          arg1 ?? "",
+          (arg2 as any[]) ?? [],
+          parentStreamTransport,
+        )
+      ) return;
       data = (globalThis as any).__andromeda_structured_deserialize(
         arg1 ?? "",
         [],
         (arg2 as unknown[]) ?? [],
+        parentStreamTransport,
       );
     } catch (_e) {
-      selfEventTarget.dispatchEvent((globalThis as any).__andromeda_make_message_event("messageerror", null));
+      selfEventTarget.dispatchEvent(
+        (globalThis as any).__andromeda_make_message_event(
+          "messageerror",
+          null,
+        ),
+      );
       return;
     }
-    selfEventTarget.dispatchEvent((globalThis as any).__andromeda_make_message_event("message", data));
+    selfEventTarget.dispatchEvent(
+      (globalThis as any).__andromeda_make_message_event("message", data),
+    );
   } else if (kind === "messageerror") {
     selfEventTarget.dispatchEvent(
       (globalThis as any).__andromeda_make_message_event("messageerror", null),
@@ -31,7 +52,7 @@ const selfEventTarget = new EventTarget();
   }
 };
 
-(globalThis as any).__andromeda_init_worker_globals = function(
+(globalThis as any).__andromeda_init_worker_globals = function (
   workerName: string,
 ): void {
   let onmessage_handler: ((event: Event) => void) | null = null;
@@ -39,21 +60,31 @@ const selfEventTarget = new EventTarget();
 
   function workerPostMessage(message: unknown, transferOrOptions?: any): void {
     let transfer: unknown[] = [];
-    if (Array.isArray(transferOrOptions)) {
-      transfer = transferOrOptions;
+    if (
+      transferOrOptions != null &&
+      typeof transferOrOptions[Symbol.iterator] === "function"
+    ) {
+      transfer = Array.from(transferOrOptions);
     } else if (
       transferOrOptions &&
       typeof transferOrOptions === "object" &&
-      Array.isArray(transferOrOptions.transfer)
+      transferOrOptions.transfer !== undefined
     ) {
-      transfer = transferOrOptions.transfer;
+      transfer = [...transferOrOptions.transfer];
     }
     const { json, sharedValues } = (globalThis as any)
-      .__andromeda_structured_serialize(message, transfer);
+      .__andromeda_structured_serialize(
+        message,
+        transfer,
+        parentStreamTransport,
+      );
     __andromeda__.op_worker_post_to_parent(json, ...sharedValues);
   }
 
   function workerClose(): void {
+    (globalThis as any).__andromeda_stream_transfer?.disconnect(
+      parentStreamTransport,
+    );
     __andromeda__.op_worker_close_self();
   }
 
@@ -61,9 +92,11 @@ const selfEventTarget = new EventTarget();
   globalThis.addEventListener = (type: string, listener: any, options?: any) =>
     selfEventTarget.addEventListener(type, listener, options);
   // @ts-ignore add EventTarget surface to globalThis
-  globalThis.removeEventListener =
-    (type: string, listener: any, options?: any) =>
-      selfEventTarget.removeEventListener(type, listener, options);
+  globalThis.removeEventListener = (
+    type: string,
+    listener: any,
+    options?: any,
+  ) => selfEventTarget.removeEventListener(type, listener, options);
   // @ts-ignore add EventTarget surface to globalThis
   globalThis.dispatchEvent = (event: Event) =>
     selfEventTarget.dispatchEvent(event);

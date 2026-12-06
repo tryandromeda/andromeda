@@ -12,11 +12,36 @@ interface WorkerOptions {
 
 // Map of worker_id -> Worker instance, used by the dispatcher.
 const workerRegistry: Map<number, Worker> = new Map();
+const stoppedWorkers = new WeakSet<Worker>();
+
+const workerTransports = new Map<
+  number,
+  { prefix: string; send(json: string, shared: any[]): void }
+>();
+function workerTransport(id: number) {
+  let transport = workerTransports.get(id);
+  if (!transport) {
+    transport = {
+      prefix: "child",
+      send(json: string, shared: any[]) {
+        __andromeda__.op_worker_post_to_worker(id, json, ...shared);
+      },
+    };
+    workerTransports.set(id, transport);
+  }
+  return transport;
+}
+function disconnectWorkerStreams(id: number): void {
+  const transport = workerTransports.get(id);
+  if (transport) {
+    (globalThis as any).__andromeda_stream_transfer?.disconnect(transport);
+  }
+  workerTransports.delete(id);
+}
 
 class Worker {
   #id: number;
   #name: string;
-  #terminated: boolean;
   #eventTarget: EventTarget;
   #onmessage: ((event: Event) => void) | null = null;
   #onmessageerror: ((event: Event) => void) | null = null;
@@ -32,13 +57,12 @@ class Worker {
     const type = options.type ?? "classic";
     if (type !== "module") {
       throw new TypeError(
-        "Andromeda only supports module workers. Pass { type: \"module\" }.",
+        'Andromeda only supports module workers. Pass { type: "module" }.',
       );
     }
 
     const name = options.name ?? "";
     this.#name = name;
-    this.#terminated = false;
     this.#eventTarget = new EventTarget();
 
     let url: string = scriptURL instanceof URL
@@ -113,33 +137,41 @@ class Worker {
   }
 
   postMessage(message: unknown, transferOrOptions?: any): void {
-    if (this.#terminated) return; // silent drop per spec
+    if (stoppedWorkers.has(this)) return; // silent drop per spec
 
     let transfer: unknown[] = [];
-    if (Array.isArray(transferOrOptions)) {
-      transfer = transferOrOptions;
+    if (
+      transferOrOptions != null &&
+      typeof transferOrOptions[Symbol.iterator] === "function"
+    ) {
+      transfer = Array.from(transferOrOptions);
     } else if (
       transferOrOptions &&
       typeof transferOrOptions === "object" &&
-      Array.isArray(transferOrOptions.transfer)
+      transferOrOptions.transfer !== undefined
     ) {
-      transfer = transferOrOptions.transfer;
+      transfer = [...transferOrOptions.transfer];
     }
 
     const { json, sharedValues } = (globalThis as any)
-      .__andromeda_structured_serialize(message, transfer);
+      .__andromeda_structured_serialize(
+        message,
+        transfer,
+        workerTransport(this.#id),
+      );
     __andromeda__.op_worker_post_to_worker(this.#id, json, ...sharedValues);
   }
 
   terminate(): void {
-    if (this.#terminated) return;
-    this.#terminated = true;
+    if (stoppedWorkers.has(this)) return;
+    stoppedWorkers.add(this);
+    disconnectWorkerStreams(this.#id);
     workerRegistry.delete(this.#id);
     __andromeda__.op_worker_terminate(this.#id);
   }
 }
 
-(globalThis as any).__andromeda_make_message_event = function(
+(globalThis as any).__andromeda_make_message_event = function (
   type: string,
   data: unknown,
 ): Event {
@@ -171,7 +203,7 @@ class Worker {
   return ev;
 };
 
-(globalThis as any).__andromeda_make_error_event = function(
+(globalThis as any).__andromeda_make_error_event = function (
   message: string,
   filename: string,
   lineno: number,
@@ -211,8 +243,7 @@ class Worker {
   return ev;
 };
 
-
-(globalThis as any).__andromeda_dispatch_worker_event = function(
+(globalThis as any).__andromeda_dispatch_worker_event = function (
   worker_id: number,
   kind: string,
   arg1?: string,
@@ -222,6 +253,8 @@ class Worker {
 ): void {
   const worker = workerRegistry.get(Number(worker_id));
   if (kind === "__cleanup__") {
+    if (worker) stoppedWorkers.add(worker);
+    disconnectWorkerStreams(Number(worker_id));
     workerRegistry.delete(Number(worker_id));
     return;
   }
@@ -230,18 +263,36 @@ class Worker {
   if (kind === "message") {
     let data: unknown;
     try {
+      const transport = workerTransport(Number(worker_id));
+      if (
+        (globalThis as any).__andromeda_stream_transfer?.dispatch(
+          arg1 ?? "",
+          (arg2 as any[]) ?? [],
+          transport,
+        )
+      ) return;
       data = (globalThis as any).__andromeda_structured_deserialize(
         arg1 ?? "",
         [],
         (arg2 as unknown[]) ?? [],
+        transport,
       );
     } catch (_e) {
-      worker.dispatchEvent((globalThis as any).__andromeda_make_message_event("messageerror", null));
+      worker.dispatchEvent(
+        (globalThis as any).__andromeda_make_message_event(
+          "messageerror",
+          null,
+        ),
+      );
       return;
     }
-    worker.dispatchEvent((globalThis as any).__andromeda_make_message_event("message", data));
+    worker.dispatchEvent(
+      (globalThis as any).__andromeda_make_message_event("message", data),
+    );
   } else if (kind === "messageerror") {
-    worker.dispatchEvent((globalThis as any).__andromeda_make_message_event("messageerror", null));
+    worker.dispatchEvent(
+      (globalThis as any).__andromeda_make_message_event("messageerror", null),
+    );
   } else if (kind === "error") {
     worker.dispatchEvent(
       (globalThis as any).__andromeda_make_error_event(

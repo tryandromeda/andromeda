@@ -2,94 +2,49 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-/**
- * CountQueuingStrategy
- */
+const countStrategies = new WeakMap<object, number>();
+const byteStrategies = new WeakMap<object, number>();
+const countSize = () => 1;
+const byteSize = (chunk: any) => chunk.byteLength;
+Object.defineProperty(countSize, "name", { value: "size", configurable: true });
+Object.defineProperty(byteSize, "name", { value: "size", configurable: true });
+function strategyMark(init: any): number {
+  const settings = dictionary(init);
+  const value = settings.highWaterMark;
+  if (value === undefined) throw new TypeError("highWaterMark is required");
+  return Number(value);
+}
 class CountQueuingStrategy {
-  highWaterMark: number;
-
-  constructor(init: { highWaterMark: number; }) {
-    if (typeof init !== "object" || init === null) {
-      throw new TypeError(
-        "CountQueuingStrategy constructor requires an object",
-      );
-    }
-
-    if (typeof init.highWaterMark !== "number") {
-      throw new TypeError("highWaterMark must be a number");
-    }
-
-    this.highWaterMark = init.highWaterMark;
+  constructor(init: { highWaterMark: number }) {
+    countStrategies.set(this, strategyMark(init));
   }
-
-  size(_chunk?: unknown): number {
-    return 1;
+  get highWaterMark(): number {
+    if (!object(this) || !countStrategies.has(this)) {
+      throw new TypeError("Incompatible strategy receiver");
+    }
+    return countStrategies.get(this)!;
+  }
+  get size(): (chunk: any) => number {
+    if (!object(this) || !countStrategies.has(this)) {
+      throw new TypeError("Incompatible strategy receiver");
+    }
+    return countSize;
   }
 }
-
-/**
- * ByteLengthQueuingStrategy
- * Measures the size of a chunk by its byteLength property
- */
 class ByteLengthQueuingStrategy {
-  highWaterMark: number;
-
-  constructor(init: { highWaterMark: number; }) {
-    if (typeof init !== "object" || init === null) {
-      throw new TypeError(
-        "ByteLengthQueuingStrategy constructor requires an object",
-      );
-    }
-
-    if (typeof init.highWaterMark !== "number") {
-      throw new TypeError("highWaterMark must be a number");
-    }
-
-    this.highWaterMark = init.highWaterMark;
+  constructor(init: { highWaterMark: number }) {
+    byteStrategies.set(this, strategyMark(init));
   }
-
-  size(chunk?: unknown): number {
-    if (chunk === null || chunk === undefined) {
-      return 0;
+  get highWaterMark(): number {
+    if (!object(this) || !byteStrategies.has(this)) {
+      throw new TypeError("Incompatible strategy receiver");
     }
-
-    // Try to get byteLength from various buffer-like objects
-    if (typeof chunk === "object" && chunk !== null) {
-      const obj = chunk as Record<string, unknown>;
-
-      // Check for ArrayBuffer, TypedArray, or DataView
-      if (typeof obj.byteLength === "number") {
-        return obj.byteLength;
-      }
-
-      // Check for ArrayBufferView (TypedArray)
-      if (
-        obj instanceof Uint8Array || obj instanceof Uint16Array ||
-        obj instanceof Uint32Array || obj instanceof Int8Array ||
-        obj instanceof Int16Array || obj instanceof Int32Array ||
-        obj instanceof Float32Array || obj instanceof Float64Array ||
-        obj instanceof DataView
-      ) {
-        return obj.byteLength;
-      }
-
-      // Check for ArrayBuffer
-      if (obj instanceof ArrayBuffer) {
-        return obj.byteLength;
-      }
+    return byteStrategies.get(this)!;
+  }
+  get size(): (chunk: any) => number {
+    if (!object(this) || !byteStrategies.has(this)) {
+      throw new TypeError("Incompatible strategy receiver");
     }
-
-    // For strings, use UTF-8 byte length
-    if (typeof chunk === "string") {
-      const encoder = new TextEncoder();
-      return encoder.encode(chunk).length;
-    }
-
-    return 0;
+    return byteSize;
   }
 }
-
-// @ts-ignore globalThis is not readonly
-globalThis.CountQueuingStrategy = CountQueuingStrategy;
-// @ts-ignore globalThis is not readonly
-globalThis.ByteLengthQueuingStrategy = ByteLengthQueuingStrategy;

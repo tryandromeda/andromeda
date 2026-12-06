@@ -29,6 +29,7 @@ nova_vm.workspace = true
 anymap.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+encoding_rs.workspace = true
 flate2.workspace = true
 brotli.workspace = true
 zstd.workspace = true

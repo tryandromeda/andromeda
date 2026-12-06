@@ -220,6 +220,7 @@ dependencies = [
  "brotli",
  "chrono",
  "cosmic-text",
+ "encoding_rs",
  "flate2",
  "futures",
  "hotpath",

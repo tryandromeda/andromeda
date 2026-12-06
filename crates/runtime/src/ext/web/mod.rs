@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+mod buffers;
+
 use andromeda_core::{Extension, ExtensionOp};
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, ExceptionType, JsResult, SharedArrayBuffer, Value},
@@ -24,6 +26,18 @@ impl WebExt {
         Extension {
             name: "web",
             ops: vec![
+                ExtensionOp::new(
+                    "internal_transfer_array_buffer",
+                    buffers::transfer_buffer,
+                    1,
+                    false,
+                ),
+                ExtensionOp::new(
+                    "internal_is_detached_array_buffer",
+                    buffers::is_detached,
+                    1,
+                    false,
+                ),
                 ExtensionOp::new("internal_btoa", Self::internal_btoa, 1, false),
                 ExtensionOp::new("internal_atob", Self::internal_atob, 1, false),
                 ExtensionOp::new("internal_text_encode", Self::internal_text_encode, 1, false),

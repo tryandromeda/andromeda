@@ -4,6 +4,9 @@
 
 // deno-lint-ignore-file
 
+const resolvedMicrotaskPromise = Promise.resolve();
+const performMicrotaskThen = Promise.prototype.then;
+
 function queueMicrotask(callback: () => void): void {
   if (typeof callback !== "function") {
     throw new TypeError(
@@ -11,7 +14,7 @@ function queueMicrotask(callback: () => void): void {
     );
   }
 
-  Promise.resolve().then(() => {
+  performMicrotaskThen.call(resolvedMicrotaskPromise, () => {
     try {
       callback();
     } catch (error) {

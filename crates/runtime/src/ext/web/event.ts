@@ -1207,10 +1207,12 @@ function listenerCount(target: any, type: string): number {
 const _aborted = Symbol("[[aborted]]");
 const _abortReason = Symbol("[[abortReason]]");
 const _abortAlgorithms = Symbol("[[abortAlgorithms]]");
+const abortSignals = new WeakSet<AbortSignal>();
 
 class AbortSignal extends EventTarget {
   constructor() {
     super();
+    abortSignals.add(this);
 
     (this as any)[_aborted] = false;
     (this as any)[_abortReason] = undefined;
@@ -1288,6 +1290,27 @@ class AbortSignal extends EventTarget {
     return resultSignal;
   }
 }
+
+function requireAbortSignal(signal: AbortSignal): void {
+  if (!abortSignals.has(signal)) throw new TypeError("Expected an AbortSignal");
+}
+
+__andromeda__.internal_abort_signal_aborted = (signal: AbortSignal): boolean => {
+  requireAbortSignal(signal);
+  return (signal as any)[_aborted];
+};
+__andromeda__.internal_abort_signal_reason = (signal: AbortSignal): unknown => {
+  requireAbortSignal(signal);
+  return (signal as any)[_abortReason];
+};
+__andromeda__.internal_abort_signal_add = (signal: AbortSignal, algorithm: () => void): void => {
+  requireAbortSignal(signal);
+  if (!(signal as any)[_aborted]) (signal as any)[_abortAlgorithms].add(algorithm);
+};
+__andromeda__.internal_abort_signal_remove = (signal: AbortSignal, algorithm: () => void): void => {
+  requireAbortSignal(signal);
+  (signal as any)[_abortAlgorithms].delete(algorithm);
+};
 
 // AbortController implementation
 class AbortController {

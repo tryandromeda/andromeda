@@ -1,4 +1,9 @@
-// ReadableStream.tee(): both branches yield the full source independently.
+// Both branches must yield the full source independently.
+
+const watchdog = setTimeout(() => {
+  console.error("Tee tests timed out");
+  Andromeda.exit(1);
+}, 15000);
 
 const ops: any = (globalThis as any).__andromeda__;
 
@@ -136,8 +141,9 @@ function eq(a: Uint8Array, b: Uint8Array): boolean {
     },
   });
   const [b1, b2] = src.tee();
-  await b2.cancel(); // give up branch 2 entirely
+  const cancelled = b2.cancel();
   const t1 = new TextDecoder().decode(await readAll(b1));
+  await cancelled;
   assert(t1 === "klm", `3c: live branch after sibling cancel ${JSON.stringify(t1)}`);
 }
 
@@ -207,4 +213,5 @@ function eq(a: Uint8Array, b: Uint8Array): boolean {
   assert(t2 === payload, `6: branch2 ${JSON.stringify(t2)}`);
 }
 
+clearTimeout(watchdog);
 console.log("tee.test: all checks passed");
