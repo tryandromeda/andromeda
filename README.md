@@ -4,42 +4,53 @@
 
 [![Discord Server](https://img.shields.io/discord/1264947585882259599.svg?logo=discord&style=flat-square)](https://discord.gg/tgjAnX2Ny3) [![hotpath-cloud](https://img.shields.io/endpoint?url=https://hotpath.rs/badge-cloud.json)](https://hotpath.rs/app/repos/tryandromeda/andromeda)
 
-Andromeda is a modular JavaScript runtime written in Rust and powered by [Nova](https://trynova.dev/). Embed the engine in your application and choose which APIs to expose. The reference CLI is a way to try the runtime, not a production toolchain.
+Andromeda is a **modular, extensible JavaScript and TypeScript runtime**. Embed it in a Rust application, choose the APIs your scripts can use, or write your own extensions.
 
-| Crate | Responsibility |
-| --- | --- |
-| [`andromeda-core`](./crates/core) | Execution, module loading interfaces, and extension registration |
-| [`andromeda-ext-*`](./crates) | Individually selectable web and host extension crates |
-| [`andromeda`](./crates/cli) | Reference CLI with script execution, a REPL, and config loading |
+- **[Core](./crates/core)** is the runtime for Rust embedders.
+- **[Extension crates](#extension-crates)** let you choose capabilities independently. For instance, you can add Console without exposing filesystem, networking, or process APIs.
+- **[The reference CLI](./crates/cli)** lets you run scripts and use the REPL without writing a Rust host.
 
 ## Embed Andromeda
 
-Try the [Rust host example](./crates/ext-console/examples/host.rs), which depends on Core and the Console extension:
+The [minimal Rust host](./crates/ext-console/examples/host.rs) depends only on Core and the Console extension:
 
 ```sh
 cargo run -p andromeda-ext-console --example host
 ```
 
-A host selects extensions in `RuntimeConfig`. An extension can register JavaScript modules alongside its native ops. Selecting `SocketsExt`, for example, makes `andromeda:sockets` importable without a separate loader. To load other imports from files, HTTP, or application memory, supply a `ModuleLoader` in `RuntimeConfig`. Core does not install web or host APIs on its own.
+Choose extensions from the catalog below or write your own in Rust. Scripts use familiar APIs such as `fetch` and `ReadableStream`, alongside named imports such as `andromeda:fs`.
 
-An embedder can depend on Core and only the extension crates it needs, such as `andromeda-ext-fs` or `andromeda-ext-process`. Extension constructors do not depend on the host's custom event type. A host that enables workers supplies their profile.
+## Extension crates
 
-Core does not install a default profile or a global `Andromeda` object. `Runtime::try_new` returns startup diagnostics, and `Runtime::run` returns structured failures or JavaScript exceptions along with any non-fatal diagnostics. The host chooses how to report them.
-
-### Import host capabilities
-
-| Module | Capability |
+| Crate | Provides |
 | --- | --- |
-| `andromeda:fs` | Files, directories, and file handles. Virtual FS exposes a smaller set. |
-| `andromeda:process` | Arguments, version, environment, working directory, signals, and exit |
-| `andromeda:command` | Spawn commands and collect their output |
-| `andromeda:tty` | Standard input and output, terminal size, and raw mode |
-| `andromeda:sockets` | WinterTC `connect`, alongside `connectConnection`, `listen`, and TLS helpers |
-| `andromeda:http` | HTTP serving and server-side WebSocket upgrades |
-| `andromeda:cron`, `andromeda:time` | Scheduled jobs and sleep |
-| `andromeda:window` | Native windows and their event loop |
-
-Standard APIs such as `fetch`, `URL`, and `ReadableStream` keep their global names when installed. HTTP serving and WebSockets use the socket and web extensions selected by the host. Fetch only reads `file:` URLs if the host also provides `andromeda:fs`. The separate [Andromeda standard library](https://github.com/tryandromeda/std) is imported like any other library.
+| [`andromeda-ext-console`](./crates/ext-console) | The `console` API |
+| [`andromeda-ext-fetch`](./crates/ext-fetch) | `fetch`, `Request`, `Response`, and `Headers` |
+| [`andromeda-ext-fs`](./crates/ext-fs) | Host files, directories, and file handles through `andromeda:fs` |
+| [`andromeda-ext-web`](./crates/ext-web) | Events, abort signals, text encoding, performance timing, and structured cloning |
+| [`andromeda-ext-url`](./crates/ext-url) | `URL`, `URLSearchParams`, and `URLPattern` |
+| [`andromeda-ext-streams`](./crates/ext-streams) | Web Streams, text codecs, and compression streams |
+| [`andromeda-ext-time`](./crates/ext-time) | Global timers and `sleep` through `andromeda:time` |
+| [`andromeda-ext-process`](./crates/ext-process) | Arguments, environment, working directory, signals, and exit through `andromeda:process` |
+| [`andromeda-ext-command`](./crates/ext-command) | Subprocess creation and output through `andromeda:command` |
+| [`andromeda-ext-http`](./crates/ext-http) | HTTP serving and WebSocket upgrades through `andromeda:http`, plus the `WebSocket` client |
+| [`andromeda-ext-sockets`](./crates/ext-sockets) | WinterTC `connect`, listeners, and TLS socket helpers through `andromeda:sockets` |
+| [`andromeda-ext-workers`](./crates/ext-workers) | Web Workers and message channels |
+| [`andromeda-ext-crypto`](./crates/ext-crypto) | Web Crypto through `crypto` and `CryptoKey` |
+| [`andromeda-ext-file`](./crates/ext-file) | `Blob`, `File`, and `FormData` |
+| [`andromeda-ext-tty`](./crates/ext-tty) | Standard input and output, terminal size, and raw mode through `andromeda:tty` |
+| [`andromeda-ext-net`](./crates/ext-net) | TCP, UDP, and DNS |
+| [`andromeda-ext-tls`](./crates/ext-tls) | TLS transport |
+| [`andromeda-ext-local-storage`](./crates/ext-local-storage) | `localStorage` and `sessionStorage` |
+| [`andromeda-ext-cache-storage`](./crates/ext-cache-storage) | Cache Storage through `caches` |
+| [`andromeda-ext-sqlite`](./crates/ext-sqlite) | SQLite databases and prepared statements |
+| [`andromeda-ext-virtualfs`](./crates/ext-virtualfs) | A virtual filesystem through `andromeda:fs` |
+| [`andromeda-ext-cron`](./crates/ext-cron) | Cron scheduling through `andromeda:cron` |
+| [`andromeda-ext-web-locks`](./crates/ext-web-locks) | The Web Locks API |
+| [`andromeda-ext-canvas`](./crates/ext-canvas) | Offscreen Canvas, 2D rendering, and image bitmaps |
+| [`andromeda-ext-window`](./crates/ext-window) | Native windows and events through `andromeda:window` |
+| [`andromeda-ext-ffi`](./crates/ext-ffi) | Dynamic library loading and foreign function calls |
+| [`andromeda-ext-webidl`](./crates/ext-webidl) | Web IDL support |
 
 ## Try the reference CLI
 
@@ -49,28 +60,7 @@ andromeda run examples/fizzbuzz.ts
 andromeda repl
 ```
 
-The CLI assembles its own extensions and worker profile. Scripts import host capabilities by module name in the CLI just as they do in a custom host. The default CLI build includes HTTP serving. Canvas, windowing, crypto, storage, and JSX are opt-in build features. `andromeda run --reload` refreshes the CLI's cached HTTP imports.
-
-Use the nearest `andromeda.json` at or above the entry file to configure import maps. Relative map paths are based on the config file, not the working directory. The longest matching prefix and the most specific scope win.
-
-```json
-{
-  "imports": { "@/": "./src/" },
-  "scopes": { "./vendor/": { "utils": "./vendor/utils.ts" } }
-}
-```
-
-### TypeScript and JSX
-
-The reference CLI runs TypeScript directly with Nova's TypeScript parser. It does not type-check your code. Core does not enable TypeScript by default. The runtime's `extensions` feature enables the parser because the extension sources use TypeScript.
-
-JSX is off by default. Enable `jsx` and configure `runtime.jsx_import_source` for your JSX runtime. Core does not supply a default renderer. The [small JSX example](./examples/jsx) uses a local `jsx-runtime` module:
-
-```sh
-cargo run -p andromeda --features jsx --bin andromeda -- run examples/jsx/main.jsx
-```
-
-For more examples, see [import maps](./examples/import-map.ts), [Fetch](./examples/fetch), and [HTTP serving](./examples/serve).
+The CLI runs JavaScript and TypeScript without type-checking. See the [import maps](./examples/import-map.ts), [Fetch](./examples/fetch), [HTTP server](./examples/serve/basic.ts), and [JSX](./examples/jsx) examples.
 
 ## Contributing
 
