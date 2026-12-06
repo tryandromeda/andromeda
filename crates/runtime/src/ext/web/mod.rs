@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+mod buffers;
+
 use andromeda_core::{Extension, ExtensionOp};
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, ExceptionType, JsResult, SharedArrayBuffer, Value},
@@ -24,6 +26,18 @@ impl WebExt {
         Extension {
             name: "web",
             ops: vec![
+                ExtensionOp::new(
+                    "internal_transfer_array_buffer",
+                    buffers::transfer_buffer,
+                    1,
+                    false,
+                ),
+                ExtensionOp::new(
+                    "internal_is_detached_array_buffer",
+                    buffers::is_detached,
+                    1,
+                    false,
+                ),
                 ExtensionOp::new("internal_btoa", Self::internal_btoa, 1, false),
                 ExtensionOp::new("internal_atob", Self::internal_atob, 1, false),
                 ExtensionOp::new("internal_text_encode", Self::internal_text_encode, 1, false),
@@ -243,7 +257,8 @@ impl WebExt {
         // Normalize encoding name
         let encoding = encoding.to_lowercase().replace('_', "-");
 
-        let fatal = !fatal_arg.is_undefined() && !fatal_arg.is_null();
+        // Fatal flag, always passed as a boolean by the JS side
+        let fatal = matches!(fatal_arg, Value::Boolean(true));
 
         let bytes: Vec<u8> = if bytes_string.is_empty() {
             Vec::new()
@@ -483,8 +498,9 @@ impl WebExt {
     ) -> JsResult<'gc, Value<'gc>> {
         let gc = gc.into_nogc();
         let user_agent = format!(
-            "Mozilla/5.0 ({}) AppleWebKit/537.36 (KHTML, like Gecko) Andromeda/1.0.0",
-            Self::get_platform_string()
+            "Mozilla/5.0 ({}) AppleWebKit/537.36 (KHTML, like Gecko) Andromeda/{}",
+            Self::get_platform_string(),
+            env!("CARGO_PKG_VERSION")
         );
         Ok(Value::from_string(agent, user_agent, gc).unbind())
     }

@@ -2,13 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use andromeda_core::{ErrorReporter, Extension, ExtensionOp, HostData, OpsStorage, RuntimeError};
+use andromeda_core::{
+    ErrorReporter, Extension, ExtensionOp, HostData, MacroTask, OpsStorage, RuntimeError, TaskId,
+};
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, Array, JsResult, Value},
-    engine::{Bindable, GcScope},
+    engine::{Bindable, GcScope, Global},
 };
 use std::{collections::HashMap, env};
-use tokio::task::JoinHandle;
 
 #[cfg(unix)]
 use signal_hook::consts::*;
@@ -17,9 +18,45 @@ use signal_hook::consts::{SIGBREAK, SIGINT};
 
 use crate::RuntimeMacroTask;
 
+/// The script's arguments (everything after its path), set by the CLI.
+static SCRIPT_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Record the script's arguments for `Andromeda.args`. Only the first call counts.
+pub fn set_script_args(args: Vec<String>) {
+    let _ = SCRIPT_ARGS.set(args);
+}
+
 #[derive(Default)]
 struct ProcessExtResources {
-    handlers: HashMap<i32, JoinHandle<()>>,
+    handlers: HashMap<i32, SignalHandler>,
+}
+
+/// A registered signal listener: the macro task watching for the signal and its JS callback.
+struct SignalHandler {
+    task: TaskId,
+    callback: Global<Value<'static>>,
+}
+
+/// Run the JS listener for `signal_num`. The callback is copied out of storage first.
+pub fn dispatch_signal(
+    agent: &mut nova_vm::ecmascript::GcAgent,
+    host_data: &HostData<RuntimeMacroTask>,
+    realm_root: &nova_vm::ecmascript::RealmRoot,
+    signal_num: i32,
+) {
+    agent.run_in_realm(realm_root, |agent, gc| {
+        let callback = {
+            let storage = host_data.storage.borrow();
+            let Some(handler) = storage
+                .get::<ProcessExtResources>()
+                .and_then(|resources| resources.handlers.get(&signal_num))
+            else {
+                return;
+            };
+            handler.callback.get(agent, gc.nogc()).unbind()
+        };
+        super::time::call_timer_callback(agent, callback, gc);
+    });
 }
 
 /// Process extension for Andromeda.
@@ -39,6 +76,14 @@ impl ProcessExt {
                     0,
                     false,
                 ),
+                ExtensionOp::new("internal_get_version", Self::internal_get_version, 0, false),
+                ExtensionOp::new(
+                    "internal_get_exec_path",
+                    Self::internal_get_exec_path,
+                    0,
+                    false,
+                ),
+                ExtensionOp::new("internal_get_cwd", Self::internal_get_cwd, 0, false),
                 ExtensionOp::new("internal_get_env", Self::internal_get_env, 1, false),
                 ExtensionOp::new("internal_set_env", Self::internal_set_env, 2, false),
                 ExtensionOp::new("internal_delete_env", Self::internal_delete_env, 1, false),
@@ -68,13 +113,27 @@ impl ProcessExt {
         }
     }
 
+    fn internal_get_version<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        _: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let gc = gc.into_nogc();
+        Ok(Value::from_string(agent, env!("CARGO_PKG_VERSION").to_string(), gc).unbind())
+    }
+
     fn internal_get_cli_args<'gc>(
         agent: &mut Agent,
         _this: Value,
         _: ArgumentsList,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        let args = env::args().skip(1).collect::<Vec<String>>();
+        // Without the CLI (compiled executable, embedder) use the process args.
+        let args = SCRIPT_ARGS
+            .get()
+            .cloned()
+            .unwrap_or_else(|| env::args().skip(1).collect::<Vec<String>>());
         let args = args.iter().map(|s| s.as_str()).collect::<Vec<&str>>();
         let args = args
             .iter()
@@ -87,6 +146,47 @@ impl ProcessExt {
             .unbind()
             .into())
     }
+    fn internal_get_exec_path<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        _: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let path = env::current_exe().map_err(|error| {
+            agent
+                .throw_exception(
+                    nova_vm::ecmascript::ExceptionType::Error,
+                    format!("Cannot locate the running executable {error}"),
+                    gc.nogc(),
+                )
+                .unbind()
+        })?;
+        Ok(Value::from_string(agent, path.to_string_lossy().into_owned(), gc.nogc()).unbind())
+    }
+
+    fn internal_get_cwd<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        _: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let cwd = match env::current_dir() {
+            Ok(path) => path.to_string_lossy().into_owned(),
+            Err(e) => {
+                let error = RuntimeError::process_error(
+                    "get_cwd",
+                    format!("Failed to get current working directory: {e}"),
+                );
+                format!("Error: {}", ErrorReporter::format_error(&error))
+            }
+        };
+        Ok(
+            nova_vm::ecmascript::String::from_string(agent, cwd, gc.nogc())
+                .unbind()
+                .into(),
+        )
+    }
+
     fn internal_get_env<'gc>(
         agent: &mut Agent,
         _this: Value,
@@ -173,28 +273,8 @@ impl ProcessExt {
             .unbind()
             .into())
     }
-    fn internal_add_signal_listener<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let signal_name = args.get(0);
-        let signal_name = signal_name.to_string(agent, gc.reborrow()).unbind()?;
-        let signal_name_str = signal_name
-            .as_str(agent)
-            .expect("String is not valid UTF-8");
-        let callback = args.get(1);
-        if !callback.is_function() {
-            let error =
-                RuntimeError::type_error("Callback must be a function", "function", "non-function");
-            let error_msg = ErrorReporter::format_error(&error);
-            return Ok(
-                Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind(),
-            );
-        }
-
-        let signal_num = match signal_name_str {
+    fn signal_number(name: &str) -> Option<i32> {
+        Some(match name {
             #[cfg(unix)]
             "SIGTERM" => SIGTERM,
             #[cfg(unix)]
@@ -207,69 +287,115 @@ impl ProcessExt {
             "SIGUSR1" => SIGUSR1,
             #[cfg(unix)]
             "SIGUSR2" => SIGUSR2,
+            #[cfg(unix)]
+            "SIGWINCH" => SIGWINCH,
+            #[cfg(unix)]
+            "SIGALRM" => SIGALRM,
+            #[cfg(unix)]
+            "SIGCHLD" => SIGCHLD,
+            #[cfg(unix)]
+            "SIGPIPE" => SIGPIPE,
             #[cfg(windows)]
             "SIGINT" => SIGINT,
             #[cfg(windows)]
             "SIGBREAK" => SIGBREAK,
-            _ => {
-                #[cfg(windows)]
-                {
-                    let error = RuntimeError::process_error_with_signal(
-                        "register_signal_handler",
-                        "Only SIGINT and SIGBREAK are supported on Windows.",
-                        signal_name_str,
-                    );
-                    let error_formatted = ErrorReporter::format_error(&error);
-                    return Ok(Value::from_string(
-                        agent,
-                        format!("Error: {error_formatted}"),
-                        gc.nogc(),
-                    )
-                    .unbind());
-                }
-                #[cfg(unix)]
-                {
-                    let error = RuntimeError::process_error_with_signal(
-                        "register_signal_handler",
-                        format!("Unsupported signal: {signal_name_str}"),
-                        signal_name_str,
-                    );
-                    let error_formatted = ErrorReporter::format_error(&error);
-                    return Ok(Value::from_string(
-                        agent,
-                        format!("Error: {error_formatted}"),
-                        gc.nogc(),
-                    )
-                    .unbind());
-                }
-            }
+            _ => return None,
+        })
+    }
+
+    /// Register a JS dispatcher to run each time the signal arrives. Keeps the process alive.
+    fn internal_add_signal_listener<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let signal_name = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
+        let signal_name = signal_name.as_str(agent).unwrap_or("").to_string();
+        let callback = args.get(1);
+        if !callback.is_function() {
+            return Err(agent.throw_exception_with_static_message(
+                nova_vm::ecmascript::ExceptionType::TypeError,
+                "Signal listener must be a function",
+                gc.into_nogc(),
+            ));
+        }
+        let Some(signal_num) = Self::signal_number(&signal_name) else {
+            return Err(agent.throw_exception(
+                nova_vm::ecmascript::ExceptionType::TypeError,
+                format!("Unsupported signal: {signal_name}"),
+                gc.into_nogc(),
+            ));
         };
+
+        let callback = Global::new(agent, callback.unbind());
         let host_data = agent.get_host_data();
         let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let mut storage = host_data.storage.borrow_mut();
-        let resources: &mut ProcessExtResources = storage.get_mut().unwrap();
-
-        if let Some(handle) = resources.handlers.remove(&signal_num) {
-            handle.abort();
-        }
-        let handle = tokio::task::spawn_blocking(move || {
+        let tx = host_data.macro_task_tx();
+        let task = host_data.spawn_macro_task(async move {
             #[cfg(unix)]
             {
-                use signal_hook::iterator::Signals;
-                if let Ok(mut signals) = Signals::new([signal_num]) {
-                    for _signal in signals.forever() {
-                        eprintln!("Signal {signal_num} received");
-                        // TODO Dispatch to JavaScript event loop
+                use tokio::signal::unix::{SignalKind, signal};
+                let Ok(mut stream) = signal(SignalKind::from_raw(signal_num)) else {
+                    return;
+                };
+                while stream.recv().await.is_some() {
+                    if tx
+                        .send(MacroTask::User(RuntimeMacroTask::DispatchSignal(
+                            signal_num,
+                        )))
+                        .is_err()
+                    {
+                        break;
                     }
                 }
             }
             #[cfg(windows)]
             {
-                eprintln!("Signal handler registered for signal {signal_num}");
+                // Windows delivers Ctrl+C / Ctrl+Break as console events.
+                if signal_num == SIGINT {
+                    let Ok(mut stream) = tokio::signal::windows::ctrl_c() else {
+                        return;
+                    };
+                    while stream.recv().await.is_some() {
+                        if tx
+                            .send(MacroTask::User(RuntimeMacroTask::DispatchSignal(
+                                signal_num,
+                            )))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                } else {
+                    let Ok(mut stream) = tokio::signal::windows::ctrl_break() else {
+                        return;
+                    };
+                    while stream.recv().await.is_some() {
+                        if tx
+                            .send(MacroTask::User(RuntimeMacroTask::DispatchSignal(
+                                signal_num,
+                            )))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
             }
         });
-        resources.handlers.insert(signal_num, handle);
 
+        let previous = {
+            let mut storage = host_data.storage.borrow_mut();
+            let resources: &mut ProcessExtResources = storage.get_mut().unwrap();
+            resources
+                .handlers
+                .insert(signal_num, SignalHandler { task, callback })
+        };
+        if let Some(previous) = previous {
+            host_data.abort_macro_task(previous.task);
+            host_data.clear_macro_task(previous.task);
+        }
         Ok(Value::Undefined)
     }
 
@@ -279,42 +405,22 @@ impl ProcessExt {
         args: ArgumentsList,
         mut gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        let signal_name = args.get(0);
-        let signal_name = signal_name.to_string(agent, gc.reborrow()).unbind()?;
-        let signal_name_str = signal_name
-            .as_str(agent)
-            .expect("String is not valid UTF-8");
-
-        let signal_num = match signal_name_str {
-            #[cfg(unix)]
-            "SIGTERM" => SIGTERM,
-            #[cfg(unix)]
-            "SIGINT" => SIGINT,
-            #[cfg(unix)]
-            "SIGHUP" => SIGHUP,
-            #[cfg(unix)]
-            "SIGQUIT" => SIGQUIT,
-            #[cfg(unix)]
-            "SIGUSR1" => SIGUSR1,
-            #[cfg(unix)]
-            "SIGUSR2" => SIGUSR2,
-            #[cfg(windows)]
-            "SIGINT" => SIGINT,
-            #[cfg(windows)]
-            "SIGBREAK" => SIGBREAK,
-            _ => {
-                return Ok(Value::Undefined);
-            }
+        let signal_name = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
+        let signal_name = signal_name.as_str(agent).unwrap_or("").to_string();
+        let Some(signal_num) = Self::signal_number(&signal_name) else {
+            return Ok(Value::Undefined);
         };
-
         let host_data = agent.get_host_data();
         let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
-        let mut storage = host_data.storage.borrow_mut();
-        let resources: &mut ProcessExtResources = storage.get_mut().unwrap();
-        if let Some(handle) = resources.handlers.remove(&signal_num) {
-            handle.abort();
+        let removed = {
+            let mut storage = host_data.storage.borrow_mut();
+            let resources: &mut ProcessExtResources = storage.get_mut().unwrap();
+            resources.handlers.remove(&signal_num)
+        };
+        if let Some(handler) = removed {
+            host_data.abort_macro_task(handler.task);
+            host_data.clear_macro_task(handler.task);
         }
-
         Ok(Value::Undefined)
     }
 }

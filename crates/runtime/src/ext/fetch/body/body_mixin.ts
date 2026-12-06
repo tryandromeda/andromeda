@@ -13,6 +13,10 @@ const _InnerBody = (globalThis as any).InnerBody;
 
 const BODY_SYMBOL = Symbol("body");
 const CONTENT_TYPE_SYMBOL = Symbol("contentType");
+// Marks a raw ReadableStream body (`duplex: "half"`) to be sent as chunked frames
+const STREAMING_UPLOAD_SYMBOL = Symbol("streamingUpload");
+// Set once a consume method runs, since the stream can't report "disturbed" after releasing its lock
+const DISTURBED_SYMBOL = Symbol("bodyDisturbed");
 
 /**
  * The Body mixin provides methods for reading body content.
@@ -72,6 +76,7 @@ class BodyMixin implements Body {
   constructor(body: any, contentType?: string | null) {
     (this as any)[BODY_SYMBOL] = body;
     (this as any)[CONTENT_TYPE_SYMBOL] = contentType || null;
+    (this as any)[DISTURBED_SYMBOL] = false;
   }
 
   /**
@@ -79,22 +84,36 @@ class BodyMixin implements Body {
    * @see https://fetch.spec.whatwg.org/#dom-body-bodyused
    */
   get bodyUsed(): boolean {
+    if ((this as any)[DISTURBED_SYMBOL]) {
+      return true;
+    }
     if (!(this as any)[BODY_SYMBOL]) {
       return false;
     }
     return (this as any)[BODY_SYMBOL].unusable();
   }
 
+  /** Whether this body is null. A null body reads as empty instead of throwing. */
+  protected isNullBody(): boolean {
+    return !(this as any)[BODY_SYMBOL];
+  }
+
   /**
-   * Gets the inner body (for internal use).
+   * Gets the inner body (for internal use) and marks the body disturbed.
+   * Throws if the body was already consumed or is locked.
    */
   protected getBody(): any {
     if (!(this as any)[BODY_SYMBOL]) {
       throw new TypeError("Body is null");
     }
+    if ((this as any)[DISTURBED_SYMBOL]) {
+      throw new TypeError("Body has already been consumed");
+    }
     if ((this as any)[BODY_SYMBOL].unusable()) {
       throw new TypeError("Body is unusable");
     }
+    // Mark disturbed up front so a second consume call rejects even before the first resolves
+    (this as any)[DISTURBED_SYMBOL] = true;
     return (this as any)[BODY_SYMBOL];
   }
 
@@ -102,6 +121,7 @@ class BodyMixin implements Body {
    * Returns a promise that resolves with an ArrayBuffer.
    */
   async arrayBuffer(): Promise<ArrayBuffer> {
+    if (this.isNullBody()) return new ArrayBuffer(0);
     return await consumeArrayBuffer(this.getBody());
   }
 
@@ -109,6 +129,11 @@ class BodyMixin implements Body {
    * Returns a promise that resolves with a Blob.
    */
   async blob(): Promise<Blob> {
+    if (this.isNullBody()) {
+      return new Blob([], {
+        type: (this as any)[CONTENT_TYPE_SYMBOL] || "",
+      });
+    }
     return await consumeBlob(
       this.getBody(),
       (this as any)[CONTENT_TYPE_SYMBOL],
@@ -120,6 +145,7 @@ class BodyMixin implements Body {
    * @see https://fetch.spec.whatwg.org/#dom-body-bytes
    */
   async bytes(): Promise<Uint8Array> {
+    if (this.isNullBody()) return new Uint8Array(0);
     return await consumeBytes(this.getBody());
   }
 
@@ -127,6 +153,10 @@ class BodyMixin implements Body {
    * Returns a promise that resolves with FormData.
    */
   async formData(): Promise<FormData> {
+    if (this.isNullBody()) {
+      // An empty body is not valid multipart/urlencoded form data.
+      throw new TypeError("Could not parse content as FormData");
+    }
     return await consumeFormData(
       this.getBody(),
       (this as any)[CONTENT_TYPE_SYMBOL],
@@ -137,6 +167,8 @@ class BodyMixin implements Body {
    * Returns a promise that resolves with the result of parsing JSON.
    */
   async json<T = unknown>(): Promise<T> {
+    // A null body parses empty input, so SyntaxError like browsers
+    if (this.isNullBody()) return JSON.parse("") as T;
     return await consumeJson(this.getBody()) as Promise<T>;
   }
 
@@ -144,6 +176,7 @@ class BodyMixin implements Body {
    * Returns a promise that resolves with text.
    */
   async text(): Promise<string> {
+    if (this.isNullBody()) return "";
     return await consumeText(this.getBody());
   }
 }
@@ -152,3 +185,4 @@ class BodyMixin implements Body {
 (globalThis as any).BodyMixin = BodyMixin;
 (globalThis as any).BODY_SYMBOL = BODY_SYMBOL;
 (globalThis as any).CONTENT_TYPE_SYMBOL = CONTENT_TYPE_SYMBOL;
+(globalThis as any).STREAMING_UPLOAD_SYMBOL = STREAMING_UPLOAD_SYMBOL;

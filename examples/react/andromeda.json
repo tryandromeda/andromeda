@@ -1,0 +1,14 @@
+{
+  "name": "andromeda-react-example",
+  "description": "A server-rendered and hydrated React 19 task board with live WebSocket sync",
+  "runtime": { "jsx_import_source": "react" },
+  "imports": {
+    "react": "https://esm.sh/react@19.1.0",
+    "react/": "https://esm.sh/react@19.1.0/",
+    "react-dom/server": "https://esm.sh/react-dom@19.1.0/server?deps=react@19.1.0",
+    "react-dom/client": "https://esm.sh/react-dom@19.1.0/client?deps=react@19.1.0"
+  },
+  "tasks": {
+    "start": "andromeda run server.tsx"
+  }
+}

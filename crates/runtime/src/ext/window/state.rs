@@ -95,7 +95,7 @@ impl BlitResources {
             label: Some("andromeda-window-blit-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -121,8 +121,8 @@ impl BlitResources {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("andromeda-window-blit-pl"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
         });
         Self {
             shader,
@@ -162,7 +162,7 @@ impl BlitResources {
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                multiview: None,
+                multiview_mask: None,
                 cache: None,
             })
         })
@@ -243,15 +243,16 @@ impl WindowingState {
         if let Some(gpu) = self.gpu.as_ref() {
             return Ok(gpu);
         }
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter =
             futures::executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::default(),
                 compatible_surface: None,
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             }))
             .map_err(|e| format!("failed to request wgpu adapter: {e}"))?;
         let (device, queue) =
@@ -262,6 +263,7 @@ impl WindowingState {
                 memory_hints: Default::default(),
                 trace: wgpu::Trace::default(),
                 experimental_features: wgpu::ExperimentalFeatures::default(),
+                default_queue: Default::default(),
             }))
             .map_err(|e| format!("failed to request wgpu device: {e}"))?;
         self.gpu = Some(WindowingGpu {

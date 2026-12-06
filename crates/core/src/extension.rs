@@ -65,6 +65,8 @@ impl Extension {
                 source_text,
                 agent.current_realm(gc.nogc()),
                 Some(std::rc::Rc::new(specifier.clone()) as HostDefined),
+                // Extension files are never JSX
+                None,
                 gc.nogc(),
             ) {
                 Ok(module) => module,

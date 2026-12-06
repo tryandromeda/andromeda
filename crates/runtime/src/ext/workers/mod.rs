@@ -543,6 +543,8 @@ fn run_worker_thread(
         macro_task_rx: worker_macro_rx,
         import_map: None,
         pre_tick_hook: None,
+        #[cfg(feature = "jsx")]
+        jsx_import_source: None,
     };
 
     WORKER_INIT.with(|cell| {
@@ -603,8 +605,21 @@ fn run_worker_thread(
                 let source_text = NovaString::from_string(agent, source, gc.nogc());
                 let realm = agent.current_realm(gc.nogc());
                 let host_defined = Some(std::rc::Rc::new(script_path_clone.clone()) as HostDefined);
-                let module = match parse_module(agent, source_text, realm, host_defined, gc.nogc())
-                {
+                #[cfg(feature = "jsx")]
+                let is_jsx =
+                    script_path_clone.ends_with(".jsx") || script_path_clone.ends_with(".tsx");
+                let module = match parse_module(
+                    agent,
+                    source_text,
+                    realm,
+                    host_defined,
+                    // TODO: workers don't see the main Runtime's `jsxImportSource`, only the core default
+                    #[cfg(feature = "jsx")]
+                    is_jsx.then_some("andromeda:jsx"),
+                    #[cfg(not(feature = "jsx"))]
+                    None,
+                    gc.nogc(),
+                ) {
                     Ok(m) => m,
                     Err(diagnostics) => {
                         return Err(format!(

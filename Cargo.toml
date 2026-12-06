@@ -6,7 +6,7 @@ members = ["crates/*", "tests"]
 edition = "2024"
 license = "Mozilla Public License 2.0"
 repository = "https://github.com/tryandromeda/andromeda"
-version = "0.1.14"
+version = "0.2.0"
 
 [workspace.dependencies]
 andromeda-core = { path = "crates/core" }
@@ -16,6 +16,7 @@ andromeda-runtime = { path = "crates/runtime", features = [
     "storage",
     "serve",
 ] }
+aes = "0.8.4"
 anyhow = "1.0.102"
 anymap = "0.12.1"
 async-trait = "0.1.89"
@@ -26,22 +27,19 @@ clap_complete = "4.6.5"
 console = "0.16.3"
 toml = "1.1.2"
 cosmic-text = "0.19.0"
-dprint-core = "0.67.4"
-dprint-plugin-typescript = "0.96.0"
-dprint-plugin-json = "0.21.3"
-env_logger = "0.11.10"
+encoding_rs = "0.8.35"
+flate2 = "1.0"
+brotli = "7.0"
+zstd = "0.13"
 futures = "0.3.32"
-glob = "0.3.3"
 hotpath = { version = "0.29" }
-indexmap = "2.14.0"
 image = "0.25.10"
 libloading = "0.9.0"
 libffi = "5.1.0"
 libsui = "0.14.0"
-log = "0.4.29"
 lru = "0.18.0"
-lsp-types = "0.97.0"
-nova_vm = { git = "https://github.com/trynova/nova", rev = "bece61acd71a8a980d83cad2a0c3cd3e56614229" }
+libc = "0.2.183"
+nova_vm = { git = "https://github.com/load1n9/nova", rev = "1a8d84d74af45e320cdf1951a14f29e6c07e40e9" }
 nu-ansi-term = "0.50.3"
 owo-colors = "4.3.0"
 oxc_codegen = "0.124.0"
@@ -55,9 +53,12 @@ oxc_parser = "0.124.0"
 oxc_semantic = "0.124.0"
 oxc_span = "0.124.0"
 oxc_transformer = "0.124.0"
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "ecdh", "pkcs8", "std"] }
 rand = "0.10.1"
 reedline = "0.48.0"
 regex = "1.12.3"
+urlpattern = "0.6.0"
+regress = "0.12.0"
 rustls = "0.23.40"
 rustls-pemfile = "2.2.0"
 rustls-pki-types = "1.14.1"
@@ -71,6 +72,7 @@ saffron = "0.1.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 serde_yaml = "0.9.34-deprecated"
+sha2 = "0.10.9"
 socket2 = "0.6.3"
 
 swash = "0.2.8"
@@ -81,14 +83,14 @@ tempfile = "3.27.0"
 tokio = { version = "1.52.3", features = ["rt", "sync", "time", "fs"] }
 tokio-rustls = "0.26.4"
 tokio-test = "0.4.5"
-tower-lsp = "0.20.0"
 ureq = { version = "3.3.0", features = ["json"] }
 url = { version = "2.5.8", features = ["serde", "expose_internals"] }
 uuid = { version = "1.23.1", features = ["v4"] }
 webpki-roots = "1.0.7"
-wgpu = { version = "27.0.1", features = ["wgsl", "webgpu"] }
+wgpu = { version = "31.0.1", features = ["wgsl", "webgpu"] }
 winit = "0.30"
 raw-window-handle = "0.6"
+x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
 
 [profile.dev]
 split-debuginfo = "packed"

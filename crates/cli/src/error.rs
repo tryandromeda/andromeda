@@ -132,19 +132,6 @@ pub enum CliError {
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
 
-    #[error("Formatting error: {message}")]
-    #[diagnostic(
-        code(andromeda::cli::format_error),
-        help(
-            "Check that the file is valid JavaScript/TypeScript and that dprint is configured correctly"
-        )
-    )]
-    FormatError {
-        message: String,
-        #[source]
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
-    },
-
     #[error("Task error: {message}")]
     #[diagnostic(
         code(andromeda::cli::task_error),
@@ -174,18 +161,6 @@ pub enum CliError {
     )]
     UpgradeError {
         operation: String,
-        message: String,
-        #[source]
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
-    },
-
-    #[error("LSP error in {component}: {message}")]
-    #[diagnostic(
-        code(andromeda::cli::lsp_failed),
-        help("Try restarting the editor's LSP client and check the andromeda LSP logs.")
-    )]
-    LspError {
-        component: String,
         message: String,
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
@@ -362,17 +337,6 @@ impl CliError {
         }
     }
 
-    /// Create a format error
-    pub fn format_error(
-        message: String,
-        source: Option<impl std::error::Error + Send + Sync + 'static>,
-    ) -> Self {
-        Self::FormatError {
-            message,
-            source: source.map(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
-        }
-    }
-
     /// Create a task error
     pub fn task_error(message: String, task_name: Option<String>) -> Self {
         Self::TaskError { message, task_name }
@@ -401,19 +365,6 @@ impl CliError {
     ) -> Self {
         Self::UpgradeError {
             operation: operation.into(),
-            message: message.into(),
-            source: source.map(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
-        }
-    }
-
-    /// Create an LSP error
-    pub fn lsp_error(
-        component: impl Into<String>,
-        message: impl Into<String>,
-        source: Option<impl std::error::Error + Send + Sync + 'static>,
-    ) -> Self {
-        Self::LspError {
-            component: component.into(),
             message: message.into(),
             source: source.map(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
         }

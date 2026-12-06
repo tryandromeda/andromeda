@@ -176,11 +176,12 @@ class Response extends BodyMixin {
    * @see https://fetch.spec.whatwg.org/#dom-response-error
    */
   static error(): Response {
-    const response = new Response(null, {
-      type: "error",
-      status: 0,
-      statusText: "",
-    });
+    // Status 0 is outside the constructor's 200-599 range, so set the internal fields directly
+    const response = new Response(null);
+    const internal = (response as any)[RESPONSE_INTERNAL];
+    internal.type = "error";
+    internal.status = 0;
+    internal.statusText = "";
     setHeadersGuard((response as any)[RESPONSE_HEADERS], "immutable");
     return response;
   }

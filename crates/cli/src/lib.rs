@@ -5,16 +5,12 @@
 //! Andromeda CLI library.
 //!
 //! This crate provides the command-line interface functionality for Andromeda,
-//! including running, compiling, formatting, linting, and bundling JavaScript/TypeScript code.
+//! including running, compiling, and bundling JavaScript/TypeScript code.
 
 pub mod bundle;
 pub mod compile;
 pub mod config;
 pub mod error;
-pub mod format;
-pub mod helper;
-pub mod lint;
-pub mod lsp;
 pub mod repl;
 pub mod run;
 pub mod styles;

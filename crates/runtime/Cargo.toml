@@ -8,9 +8,9 @@ publish = true
 readme = "../../README.md"
 
 [features]
-default = ["typescript"]
+default = ["typescript", "jsx"]
 canvas = ["dep:wgpu", "dep:image", "dep:lru", "dep:cosmic-text", "dep:swash"]
-crypto = ["dep:ring", "dep:rand"]
+crypto = ["dep:ring", "dep:rand", "dep:aes", "dep:x25519-dalek", "dep:p256"]
 storage = ["dep:rusqlite"]
 virtualfs = ["storage"]
 serve = []
@@ -18,6 +18,7 @@ window = ["dep:winit", "dep:raw-window-handle", "dep:wgpu"]
 hotpath = ["hotpath/hotpath", "andromeda-core/hotpath"]
 hotpath-alloc = ["hotpath/hotpath-alloc"]
 typescript = ["nova_vm/typescript"]
+jsx = ["nova_vm/jsx", "andromeda-core/jsx"]
 annex-b = ["nova_vm/annex-b"]
 proposals = ["nova_vm/proposals"]
 
@@ -28,6 +29,10 @@ nova_vm.workspace = true
 anymap.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+encoding_rs.workspace = true
+flate2.workspace = true
+brotli.workspace = true
+zstd.workspace = true
 futures.workspace = true
 tokio = { workspace = true, features = [
     "net",
@@ -35,7 +40,8 @@ tokio = { workspace = true, features = [
     "io-util",
     "sync",
     "time",
-    "process"
+    "process",
+    "signal"
 ] }
 oxc-miette.workspace = true
 oxc_diagnostics.workspace = true
@@ -43,11 +49,16 @@ saffron.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
+urlpattern.workspace = true
+regress.workspace = true
 base64-simd.workspace = true
 image = { workspace = true, optional = true }
 lru = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 ring = { workspace = true, optional = true }
+aes = { workspace = true, optional = true }
+x25519-dalek = { workspace = true, optional = true }
+p256 = { workspace = true, optional = true }
 cosmic-text = { workspace = true, optional = true }
 swash = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true, features = [
@@ -57,7 +68,6 @@ rusqlite = { workspace = true, optional = true, features = [
 ] }
 signal-hook.workspace = true
 socket2.workspace = true
-tempfile.workspace = true
 trust-dns-resolver.workspace = true
 libloading.workspace = true
 libffi.workspace = true
@@ -72,3 +82,6 @@ webpki-roots.workspace = true
 rustls-pemfile.workspace = true
 rustls-pki-types.workspace = true
 hotpath = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

@@ -4,14 +4,16 @@
 
 use andromeda_core::{Extension, HostData, PreTickHook};
 use nova_vm::{
-    ecmascript::{GcAgent, PromiseCapability, RealmRoot, String as NovaString, Value},
+    ecmascript::{
+        GcAgent, PromiseCapability, RealmRoot, String as NovaString, Value, uint8_array_from_slice,
+    },
     engine::{Bindable, Global},
 };
 
 use crate::{
     CommandExt, ConsoleExt, CronExt, FetchExt, FfiExt, FileExt, NetExt, ProcessExt,
-    RuntimeMacroTask, StreamsExt, TimeExt, TlsExt, URLExt, WebExt, WebIDLExt, WebLocksExt,
-    WorkersExt,
+    RuntimeMacroTask, SocketsExt, StreamsExt, TimeExt, TlsExt, TtyExt, URLExt, WebExt, WebIDLExt,
+    WebLocksExt, WorkersExt,
 };
 
 #[cfg(not(feature = "virtualfs"))]
@@ -39,8 +41,10 @@ pub fn recommended_extensions() -> Vec<Extension> {
         WorkersExt::new_extension(),
         FetchExt::new_extension(),
         NetExt::new_extension(),
+        SocketsExt::new_extension(),
         StreamsExt::new_extension(),
         TlsExt::new_extension(),
+        TtyExt::new_extension(),
         FfiExt::new_extension(),
         #[cfg(feature = "serve")]
         crate::ServeExt::new_extension(),
@@ -96,6 +100,9 @@ pub fn recommended_eventloop_handler(
             timeout_id.clear_and_abort(host_data);
         }
         RuntimeMacroTask::RunCron(cron_id) => cron_id.run(agent, host_data, realm_root),
+        RuntimeMacroTask::DispatchSignal(signal_num) => {
+            crate::dispatch_signal(agent, host_data, realm_root, signal_num)
+        }
         RuntimeMacroTask::ClearCron(cron_id) => {
             cron_id.clear_and_abort(host_data);
         }
@@ -167,6 +174,28 @@ pub fn recommended_eventloop_handler(
                     promise_capability.resolve(agent, string_value, gc);
                 } else {
                     eprintln!("ResolvePromiseWithBytes: expected a Promise, got {promise_value:?}");
+                }
+            });
+        }
+        RuntimeMacroTask::ResolvePromiseWithUint8Array(root_value, bytes_value) => {
+            agent.run_in_realm(realm_root, |agent, mut gc| {
+                let promise_value = root_value.take(agent);
+                if let Value::Promise(promise) = promise_value {
+                    let promise_capability = PromiseCapability::from_promise(promise, false);
+                    match uint8_array_from_slice(agent, &bytes_value, gc.nogc()) {
+                        Ok(array) => promise_capability.resolve(
+                            agent,
+                            Value::from(array).unbind(),
+                            gc.reborrow(),
+                        ),
+                        Err(error) => {
+                            promise_capability.reject(agent, error.value().unbind(), gc.nogc())
+                        }
+                    }
+                } else {
+                    eprintln!(
+                        "ResolvePromiseWithUint8Array: expected a Promise, got {promise_value:?}"
+                    );
                 }
             });
         }

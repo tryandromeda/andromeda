@@ -1,7 +1,7 @@
 // Andromeda.serve with various options
 // Demonstrates how to use ServeOptions to configure the server
 
-console.log("🚀 Starting server with custom options...\n");
+console.log("Starting server with custom options...\n");
 
 console.log("Example 1: Using custom port and hostname");
 Andromeda.serve({
@@ -81,10 +81,10 @@ Andromeda.serve({
   },
 });
 
-console.log("✅ Server is running!");
+console.log("Server is running!");
 console.log("   Hostname: 0.0.0.0");
 console.log("   Port: 3000");
-console.log("\n📋 Test Commands:");
+console.log("\nTest Commands:");
 console.log("  curl http://localhost:3000/");
 console.log("  curl http://localhost:3000/info");
 console.log("  curl 'http://localhost:3000/echo?name=Andromeda&version=1.0'");

@@ -1,0 +1,15 @@
+{
+  "name": "andromeda-list-app",
+  "description": "Lists app using Preact, lucide-preact, and Persei.",
+  "runtime": {
+    "jsx_import_source": "preact"
+  },
+  "imports": {
+    "persei": "https://raw.githubusercontent.com/tryandromeda/persei/main/mod.ts",
+    "persei/": "https://raw.githubusercontent.com/tryandromeda/persei/main/",
+    "preact": "https://esm.sh/preact@10.29.8",
+    "preact/": "https://esm.sh/preact@10.29.8/",
+    "lucide-preact": "https://esm.sh/lucide-preact@0.460.0?deps=preact@10.29.8",
+    "@list-app/": "./"
+  }
+}

@@ -26,6 +26,7 @@ pub struct Renderer {
     /// Current clipping path
     pub clip_path: Option<Path>,
     pub flip_v_next: bool,
+    has_rendered: bool,
 }
 
 const U32_SIZE: u32 = std::mem::size_of::<u32>() as u32;
@@ -157,8 +158,8 @@ impl Renderer {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
         });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -169,7 +170,7 @@ impl Renderer {
                 module: &module,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
+                buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: 4 * 4, // 4 floats (x, y, u, v)
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &[
@@ -184,7 +185,7 @@ impl Renderer {
                             shader_location: 1,
                         },
                     ],
-                }],
+                })],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
@@ -218,8 +219,8 @@ impl Renderer {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth24PlusStencil8,
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: wgpu::StencilState {
                     front: wgpu::StencilFaceState {
                         compare: wgpu::CompareFunction::Equal,
@@ -243,7 +244,7 @@ impl Renderer {
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },
-            multiview: None,
+            multiview_mask: None,
         });
 
         let background = device.create_texture(&wgpu::TextureDescriptor {
@@ -259,6 +260,7 @@ impl Renderer {
             },
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         let srgb_view_format = match format {
@@ -285,6 +287,7 @@ impl Renderer {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: resolve_view_formats,
+            texture_binding_view_dimension: None,
         });
 
         // Stencil texture sample count must match the color attachment's
@@ -302,6 +305,7 @@ impl Renderer {
             },
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         // Create default sampler for texture operations
@@ -312,7 +316,7 @@ impl Renderer {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
 
@@ -330,6 +334,7 @@ impl Renderer {
             },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         // Initialize the default texture with white color
@@ -367,10 +372,16 @@ impl Renderer {
             texture_cache: std::collections::HashMap::new(),
             clip_path: None,
             flip_v_next: false,
+            has_rendered: false,
         }
     }
 
     pub fn render_all(&mut self) {
+        // Keep the last frame when re-rendering an already-finalized canvas
+        if self.commands.is_empty() && self.has_rendered {
+            return;
+        }
+
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -388,13 +399,17 @@ impl Renderer {
                     view: &self.background.create_view(&Default::default()),
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Discard,
+                        load: if self.has_rendered {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 1.0,
+                                g: 1.0,
+                                b: 1.0,
+                                a: 1.0,
+                            })
+                        },
+                        store: wgpu::StoreOp::Store,
                     },
                     resolve_target: Some(&resolve_view),
                 })],
@@ -402,12 +417,18 @@ impl Renderer {
                     view: &self.stencil_texture.create_view(&Default::default()),
                     depth_ops: None,
                     stencil_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        // Fresh stencil contents are undefined; clear them when there's no clip path
+                        load: if self.clip_path.is_some() {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(0)
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                 }),
                 occlusion_query_set: None,
                 timestamp_writes: None,
+                multiview_mask: None,
             });
 
             pass.set_pipeline(&self.pipeline);
@@ -422,9 +443,48 @@ impl Renderer {
         }
 
         self.queue.submit([encoder.finish()]);
+        self.has_rendered = true;
 
         // Retaining submitted commands would replay old draws and accumulate GPU resources.
         self.commands.clear();
+    }
+
+    /// Drop pending work and reset the bitmap to transparent black (CanvasRenderingContext2D.reset()).
+    pub fn reset_bitmap(&mut self) {
+        self.commands.clear();
+        self.clip_path = None;
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let resolve_view = self.resolve_target.create_view(&Default::default());
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Canvas reset"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.background.create_view(&Default::default()),
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    resolve_target: Some(&resolve_view),
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.stencil_texture.create_view(&Default::default()),
+                    depth_ops: None,
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                }),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+        }
+        self.queue.submit([encoder.finish()]);
+        self.has_rendered = true;
     }
 
     pub fn create_bitmap(&mut self) -> Vec<u8> {
@@ -483,11 +543,13 @@ impl Renderer {
                     timeout: None,
                 })
                 .unwrap();
-            // now read mapped data
-            let mapped_data = buffer_slice.get_mapped_range().to_vec();
+            let mapped_data = buffer_slice
+                .get_mapped_range()
+                .expect("mapped bitmap readback buffer");
 
-            // Remove padding from each row to get the actual image data
-            let mut unpadded_data = Vec::new();
+            // Remove row padding directly from the mapped view.
+            let mut unpadded_data =
+                Vec::with_capacity((unpadded_bytes_per_row * self.dimensions.height) as usize);
             for row in 0..self.dimensions.height {
                 let row_start = (row * padded_bytes_per_row) as usize;
                 let row_end = row_start + (unpadded_bytes_per_row as usize);
@@ -769,22 +831,20 @@ impl Renderer {
     }
 
     pub fn snapshot_as_image(&mut self) -> Result<image::RgbaImage, Box<dyn std::error::Error>> {
-        let pixel_data = self.create_bitmap();
+        let mut pixel_data = self.create_bitmap();
         // wgpu typically produces BGRA on swapchain textures; convert to
         // RGBA and unpremultiply in the same pass.
-        let mut rgba_data = Vec::with_capacity(pixel_data.len());
-        for chunk in pixel_data.chunks(4) {
-            if chunk.len() != 4 {
-                continue;
-            }
+        for chunk in pixel_data.as_chunks_mut::<4>().0 {
             let b = chunk[0] as u32;
             let g = chunk[1] as u32;
             let r = chunk[2] as u32;
             let a = chunk[3] as u32;
             if a == 0 {
-                rgba_data.extend_from_slice(&[0, 0, 0, 0]);
+                // Spec: transparent pixels have no defined rgb — zero.
+                chunk.copy_from_slice(&[0, 0, 0, 0]);
             } else if a == 255 {
-                rgba_data.extend_from_slice(&[r as u8, g as u8, b as u8, 255]);
+                // Fast path for opaque: no division needed.
+                chunk.copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
             } else {
                 // Unpremultiply with round-to-nearest. Clamp at 255 so
                 // accumulated floating-point error in the blend doesn't
@@ -792,10 +852,10 @@ impl Renderer {
                 let unr = ((r * 255 + a / 2) / a).min(255) as u8;
                 let ung = ((g * 255 + a / 2) / a).min(255) as u8;
                 let unb = ((b * 255 + a / 2) / a).min(255) as u8;
-                rgba_data.extend_from_slice(&[unr, ung, unb, a as u8]);
+                chunk.copy_from_slice(&[unr, ung, unb, a as u8]);
             }
         }
-        image::RgbaImage::from_raw(self.dimensions.width, self.dimensions.height, rgba_data)
+        image::RgbaImage::from_raw(self.dimensions.width, self.dimensions.height, pixel_data)
             .ok_or_else(|| "Failed to create image from pixel data".into())
     }
 
@@ -1338,6 +1398,7 @@ impl Renderer {
             },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         // Upload image data to texture
@@ -1565,7 +1626,7 @@ impl Renderer {
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Stencil Pipeline Layout"),
                 bind_group_layouts: &[],
-                push_constant_ranges: &[],
+                immediate_size: 0,
             });
 
         let stencil_pipeline =
@@ -1578,7 +1639,7 @@ impl Renderer {
                         module: &module,
                         entry_point: Some("vs_main"),
                         compilation_options: Default::default(),
-                        buffers: &[wgpu::VertexBufferLayout {
+                        buffers: &[Some(wgpu::VertexBufferLayout {
                             array_stride: 8, // 2 floats (x, y)
                             step_mode: wgpu::VertexStepMode::Vertex,
                             attributes: &[wgpu::VertexAttribute {
@@ -1586,7 +1647,7 @@ impl Renderer {
                                 offset: 0,
                                 shader_location: 0,
                             }],
-                        }],
+                        })],
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &module,
@@ -1609,8 +1670,8 @@ impl Renderer {
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: wgpu::TextureFormat::Depth24PlusStencil8,
-                        depth_write_enabled: false,
-                        depth_compare: wgpu::CompareFunction::Always,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
                         stencil: wgpu::StencilState {
                             front: wgpu::StencilFaceState {
                                 compare: wgpu::CompareFunction::Always,
@@ -1634,7 +1695,7 @@ impl Renderer {
                         mask: !0,
                         alpha_to_coverage_enabled: false,
                     },
-                    multiview: None,
+                    multiview_mask: None,
                 });
 
         // Convert path to triangles using a simple fan triangulation
@@ -1684,6 +1745,7 @@ impl Renderer {
             }),
             occlusion_query_set: None,
             timestamp_writes: None,
+            multiview_mask: None,
         });
 
         pass.set_pipeline(&stencil_pipeline);

@@ -2,12 +2,30 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+mod pattern;
+
 use andromeda_core::{Extension, ExtensionOp};
+use std::sync::LazyLock;
+
+static SOURCE: LazyLock<String> =
+    LazyLock::new(|| [include_str!("mod.ts"), include_str!("pattern.ts")].join("\n"));
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, JsResult, Value},
     engine::{Bindable, GcScope},
 };
 use url::Url;
+
+fn serialize_url(url: Url) -> String {
+    let mut text = url.to_string();
+    if url.cannot_be_a_base()
+        && url.path().ends_with(' ')
+        && (url.query().is_some() || url.fragment().is_some())
+    {
+        let end = url.scheme().len() + 1 + url.path().len();
+        text.replace_range(end - 1..end, "%20");
+    }
+    text
+}
 
 #[derive(Default)]
 pub struct URLExt;
@@ -18,6 +36,16 @@ impl URLExt {
         Extension {
             name: "url",
             ops: vec![
+                ExtensionOp::new("internal_url_pattern_parse", pattern::parse, 1, false),
+                ExtensionOp::new("internal_url_pattern_exec", pattern::execute, 3, false),
+                ExtensionOp::new("internal_url_pattern_release", pattern::release, 1, false),
+                ExtensionOp::new("internal_url_form_parse", pattern::form_parse, 1, false),
+                ExtensionOp::new(
+                    "internal_url_form_serialize",
+                    pattern::form_serialize,
+                    1,
+                    false,
+                ),
                 ExtensionOp::new("internal_url_parse", Self::internal_parse, 2, false),
                 ExtensionOp::new(
                     "internal_url_parse_no_base",
@@ -103,8 +131,10 @@ impl URLExt {
                     false,
                 ),
             ],
-            storage: None,
-            files: vec![include_str!("./mod.ts")],
+            storage: Some(Box::new(|storage| {
+                storage.insert(pattern::PatternResources::default());
+            })),
+            files: vec![SOURCE.as_str()],
         }
     }
 
@@ -133,7 +163,7 @@ impl URLExt {
             }
         };
 
-        Ok(Value::from_string(agent, url.to_string(), gc.nogc()).unbind())
+        Ok(Value::from_string(agent, serialize_url(url), gc.nogc()).unbind())
     }
 
     fn internal_get_protocol<'gc>(
@@ -240,7 +270,7 @@ impl URLExt {
         match Url::parse(url.as_str(agent).expect("String is not valid UTF-8")) {
             Ok(url) => {
                 Ok(
-                    Value::from_string(agent, url.domain().unwrap_or("").to_string(), gc.nogc())
+                    Value::from_string(agent, url.host_str().unwrap_or("").to_string(), gc.nogc())
                         .unbind(),
                 )
             }
@@ -330,7 +360,7 @@ impl URLExt {
             }
         };
 
-        Ok(Value::from_string(agent, url.to_string(), gc.nogc()).unbind())
+        Ok(Value::from_string(agent, serialize_url(url), gc.nogc()).unbind())
     }
 
     fn internal_set_hostname<'gc>(
@@ -351,7 +381,7 @@ impl URLExt {
                 {
                     return Ok(Value::from_string(agent, "".to_string(), gc.nogc()).unbind());
                 }
-                Ok(Value::from_string(agent, url.to_string(), gc.nogc()).unbind())
+                Ok(Value::from_string(agent, serialize_url(url), gc.nogc()).unbind())
             }
             Err(e) => Ok(Value::from_string(agent, format!("Error: {e}"), gc.nogc()).unbind()),
         }
@@ -373,7 +403,7 @@ impl URLExt {
                 } else if let Ok(p) = s.parse::<u16>() {
                     url.set_port(Some(p)).ok();
                 }
-                Ok(Value::from_string(agent, url.to_string(), gc.nogc()).unbind())
+                Ok(Value::from_string(agent, serialize_url(url), gc.nogc()).unbind())
             }
             Err(e) => Ok(Value::from_string(agent, format!("Error: {e}"), gc.nogc()).unbind()),
         }
@@ -390,7 +420,7 @@ impl URLExt {
         match Url::parse(url_str.as_str(agent).expect("String is not valid UTF-8")) {
             Ok(mut url) => {
                 url.set_path(new_path.as_str(agent).expect("String is not valid UTF-8"));
-                Ok(Value::from_string(agent, url.to_string(), gc.nogc()).unbind())
+                Ok(Value::from_string(agent, serialize_url(url), gc.nogc()).unbind())
             }
             Err(e) => Ok(Value::from_string(agent, format!("Error: {e}"), gc.nogc()).unbind()),
         }
@@ -414,7 +444,7 @@ impl URLExt {
                     let trimmed = s.strip_prefix('?').unwrap_or(s);
                     url.set_query(Some(trimmed));
                 }
-                Ok(Value::from_string(agent, url.to_string(), gc.nogc()).unbind())
+                Ok(Value::from_string(agent, serialize_url(url), gc.nogc()).unbind())
             }
             Err(e) => Ok(Value::from_string(agent, format!("Error: {e}"), gc.nogc()).unbind()),
         }
@@ -437,7 +467,7 @@ impl URLExt {
                 } else {
                     url.set_fragment(Some(trimmed));
                 }
-                Ok(Value::from_string(agent, url.to_string(), gc.nogc()).unbind())
+                Ok(Value::from_string(agent, serialize_url(url), gc.nogc()).unbind())
             }
             Err(e) => Ok(Value::from_string(agent, format!("Error: {e}"), gc.nogc()).unbind()),
         }
@@ -459,7 +489,7 @@ impl URLExt {
                         .expect("String is not valid UTF-8"),
                 )
                 .ok();
-                Ok(Value::from_string(agent, url.to_string(), gc.nogc()).unbind())
+                Ok(Value::from_string(agent, serialize_url(url), gc.nogc()).unbind())
             }
             Err(e) => Ok(Value::from_string(agent, format!("Error: {e}"), gc.nogc()).unbind()),
         }
@@ -481,7 +511,7 @@ impl URLExt {
                         .expect("String is not valid UTF-8"),
                 ))
                 .ok();
-                Ok(Value::from_string(agent, url.to_string(), gc.nogc()).unbind())
+                Ok(Value::from_string(agent, serialize_url(url), gc.nogc()).unbind())
             }
             Err(e) => Ok(Value::from_string(agent, format!("Error: {e}"), gc.nogc()).unbind()),
         }

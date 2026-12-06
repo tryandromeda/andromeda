@@ -1,7 +1,7 @@
 // Query parameters example
 // Similar to URL parsing in Deno examples
 
-console.log("🚀 Starting query params server...\n");
+console.log("Starting query params server...\n");
 
 Andromeda.serve((req) => {
   const url = new URL(req.url);
@@ -60,5 +60,5 @@ Andromeda.serve((req) => {
   );
 });
 
-console.log("✅ Server running on http://127.0.0.1:8080/");
+console.log("Server running on http://127.0.0.1:8080/");
 console.log("  Try: curl 'http://127.0.0.1:8080/search?q=hello&limit=5'");

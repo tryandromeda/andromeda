@@ -39,7 +39,7 @@ crypto.subtle.digest("SHA-256", testData).then((hash) => {
 
 // Test generateKey
 console.log("\nTesting crypto.subtle.generateKey...");
-crypto.subtle.generateKey("AES-GCM", true, ["encrypt", "decrypt"]).then(
+crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]).then(
   (key) => {
     console.log("Generated key:", key);
     console.log("Key type:", typeof key);

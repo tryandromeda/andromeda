@@ -1,7 +1,7 @@
 // Comprehensive test suite for Andromeda.serve
 // Tests all example patterns in one server
 
-console.log("🚀 Andromeda.serve Test Suite\n");
+console.log("Andromeda.serve Test Suite\n");
 
 // In-memory data stores for testing
 const users = [
@@ -451,8 +451,8 @@ Andromeda.serve(async (req) => {
   );
 });
 
-console.log("✅ Server running on http://127.0.0.1:8080/");
-console.log("\n📋 Test Commands:");
+console.log("Server running on http://127.0.0.1:8080/");
+console.log("\nTest Commands:");
 console.log("  # Basic");
 console.log("  curl http://127.0.0.1:8080/");
 console.log("  curl http://127.0.0.1:8080/hello");

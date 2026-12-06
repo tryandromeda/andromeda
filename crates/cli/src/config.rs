@@ -63,6 +63,9 @@ pub struct RuntimeConfig {
     pub exclude: Vec<String>,
     /// Runtime timeout in milliseconds
     pub timeout: Option<u64>,
+    /// Module the automatic JSX runtime imports from (`"react"` means `react/jsx-runtime`).
+    /// Defaults to a built-in runtime; pair it with an `imports` entry for a real package.
+    pub jsx_import_source: Option<String>,
 }
 
 /// Code formatting configuration
@@ -237,8 +240,14 @@ pub struct ConfigManager;
 impl ConfigManager {
     /// Find a configuration file in the current directory or parent directories
     pub fn find_config_file(start_dir: Option<&Path>) -> Option<(PathBuf, ConfigFormat)> {
-        let start = start_dir.unwrap_or_else(|| Path::new("."));
-        let mut current = start;
+        // Absolute first: the parent of "." is the empty path, so the walk would never ascend.
+        // An empty start (parent of a bare `main.ts`) means the current directory.
+        let start: PathBuf = start_dir
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let start = std::fs::canonicalize(&start).unwrap_or(start);
+        let mut current: &Path = start.as_path();
 
         // List of config file names to look for, in order of preference
         let config_files = [

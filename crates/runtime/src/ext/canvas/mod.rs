@@ -30,7 +30,9 @@ use crate::ext::canvas::context2d::{
     internal_canvas_stroke,
 };
 use nova_vm::{
-    ecmascript::{Agent, ArgumentsList, ExceptionType, JsResult, SmallInteger, Value},
+    ecmascript::{
+        Agent, ArgumentsList, ExceptionType, JsResult, SmallInteger, Value, uint8_array_from_slice,
+    },
     engine::{Bindable, GcScope},
 };
 
@@ -146,22 +148,18 @@ fn point_in_current_stroke(
     false
 }
 
-/// Encode a byte buffer as a comma-separated string of decimal octets.
-/// The TS wrappers for encoded-image ops split this back into a
-/// `Uint8Array`. This mirrors the existing `internal_image_data_get_data`
-/// pattern and avoids needing a zero-copy ArrayBuffer bridge today.
-fn encode_bytes_csv(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 4);
-    for (i, b) in bytes.iter().enumerate() {
-        if i > 0 {
-            s.push(',');
-        }
-        s.push_str(&b.to_string());
-    }
-    s
-}
-
-// Translate font metrics into canvas text alignment.
+// Helper functions for text rendering.
+//
+// Given a canvas `y` argument and the font's real em-ascent (A) and
+// em-descent (D), returns the Y position in canvas coordinates where the
+// alphabetic baseline of the text should land. Follows the WHATWG canvas
+// spec:
+//   top         -> baseline at y + A  (y is the top of the em box)
+//   hanging     -> baseline at y + 0.8*A
+//   middle      -> baseline at y + (A - D) / 2
+//   alphabetic  -> baseline at y  (default)
+//   ideographic -> baseline at y - D
+//   bottom      -> baseline at y - D
 fn baseline_target_y(baseline: &state::TextBaseline, y: f64, ascent: f32, descent: f32) -> f64 {
     let a = ascent as f64;
     let d = descent as f64;
@@ -672,6 +670,12 @@ impl CanvasExt {
                     false,
                 ),
                 ExtensionOp::new(
+                    "internal_canvas_dispose",
+                    Self::internal_canvas_dispose,
+                    1,
+                    false,
+                ),
+                ExtensionOp::new(
                     "internal_canvas_encode_png",
                     Self::internal_canvas_encode_png,
                     1,
@@ -980,11 +984,30 @@ impl CanvasExt {
     ) -> JsResult<'gc, Value<'gc>> {
         let width = args.get(0).to_int32(agent, gc.reborrow()).unbind()? as u32;
         let height = args.get(1).to_int32(agent, gc.reborrow()).unbind()? as u32;
+        let acquired = {
+            let host_data = agent
+                .get_host_data()
+                .downcast_ref::<HostData<crate::RuntimeMacroTask>>()
+                .unwrap();
+            acquire_device_and_queue(host_data)
+        };
+        // No GPU adapter (e.g. headless server) is a catchable error, not a panic
+        let (device, queue) = match acquired {
+            Ok(pair) => pair,
+            Err(e) => {
+                return Err(agent
+                    .throw_exception(
+                        nova_vm::ecmascript::ExceptionType::Error,
+                        format!("OffscreenCanvas could not get a GPU adapter: {e}"),
+                        gc.nogc(),
+                    )
+                    .unbind());
+            }
+        };
         let host_data = agent
             .get_host_data()
             .downcast_ref::<HostData<crate::RuntimeMacroTask>>()
             .unwrap();
-        let (device, queue) = acquire_device_and_queue(host_data);
         let mut storage = host_data.storage.borrow_mut();
         let res: &mut CanvasResources = storage.get_mut().unwrap(); // Create canvas data
         let canvas_rid = res.canvases.push(CanvasData {
@@ -1037,7 +1060,9 @@ impl CanvasExt {
         let dimensions = renderer::Dimensions { width, height };
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let renderer = renderer::Renderer::new(device, queue, format, dimensions);
-        let _renderer_rid = res.renderers.push(renderer);
+        // CanvasData and its renderer share a rid, so the two tables must stay aligned
+        let renderer_rid = res.renderers.push(renderer);
+        debug_assert_eq!(renderer_rid.index(), canvas_rid.index());
 
         Ok(Value::Integer(
             SmallInteger::from(canvas_rid.index() as i32),
@@ -1161,9 +1186,7 @@ impl CanvasExt {
         let mut storage = host_data.storage.borrow_mut();
         let res: &mut CanvasResources = storage.get_mut().unwrap();
         if let Some(mut renderer) = res.renderers.get_mut(rid) {
-            renderer.commands.clear();
-            renderer.clip_path = None;
-            renderer.render_all();
+            renderer.reset_bitmap();
         }
         Ok(Value::Undefined)
     }
@@ -1481,28 +1504,33 @@ impl CanvasExt {
     ) -> JsResult<'gc, Value<'gc>> {
         let rid_val = args.get(0).to_int32(agent, gc.reborrow()).unbind()? as u32;
         let rid = Rid::from_index(rid_val);
+        Ok(Value::Boolean(
+            Self::with_renderer(agent, rid, |_| ()).is_some(),
+        ))
+    }
+
+    /// Release the CPU-side canvas state and GPU renderer for a canvas.
+    fn internal_canvas_dispose<'gc>(
+        agent: &mut Agent,
+        _this: Value<'_>,
+        args: ArgumentsList<'_, '_>,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let rid_val = args.get(0).to_int32(agent, gc.reborrow()).unbind()? as u32;
+        let rid = Rid::from_index(rid_val);
         let host_data = agent
             .get_host_data()
             .downcast_ref::<HostData<crate::RuntimeMacroTask>>()
             .unwrap();
         let mut storage = host_data.storage.borrow_mut();
         let res: &mut CanvasResources = storage.get_mut().unwrap();
-
-        // Try to render with GPU renderer if available
-        if let Some(mut renderer) = res.renderers.get_mut(rid) {
-            // Finalize all pending render operations
-            renderer.render_all();
-
-            // TODO Add method to extract pixel data from GPU texture
-            // For now, just indicate successful render
-            Ok(Value::Boolean(true))
-        } else {
-            Ok(Value::Boolean(false))
-        }
+        let removed_canvas = res.canvases.remove(rid).is_some();
+        let removed_renderer = res.renderers.remove(rid).is_some();
+        Ok(Value::Boolean(removed_canvas || removed_renderer))
     }
 
     /// Internal op to save canvas as PNG file
-    /// Encode the rendered canvas as PNG bytes and return them as a comma-separated-decimal string.
+    /// Encode the rendered canvas as PNG bytes.
     fn internal_canvas_encode_png<'gc>(
         agent: &mut Agent,
         _this: Value<'_>,
@@ -1518,7 +1546,8 @@ impl CanvasExt {
         });
         match result {
             Some(Ok(bytes)) => {
-                Ok(Value::from_string(agent, encode_bytes_csv(&bytes), gc.nogc()).unbind())
+                let array = uint8_array_from_slice(agent, &bytes, gc.nogc()).unbind()?;
+                Ok(Value::from(array).unbind())
             }
             Some(Err(msg)) => Err(agent
                 .throw_exception(ExceptionType::Error, msg, gc.nogc())
@@ -1534,7 +1563,7 @@ impl CanvasExt {
     }
 
     /// Encode the rendered canvas as JPEG bytes at the given quality
-    /// (0..=100). Return as a comma-separated-decimal string.
+    /// (0..=100).
     fn internal_canvas_encode_jpeg<'gc>(
         agent: &mut Agent,
         _this: Value<'_>,
@@ -1561,7 +1590,8 @@ impl CanvasExt {
         });
         match result {
             Some(Ok(bytes)) => {
-                Ok(Value::from_string(agent, encode_bytes_csv(&bytes), gc.nogc()).unbind())
+                let array = uint8_array_from_slice(agent, &bytes, gc.nogc()).unbind()?;
+                Ok(Value::from(array).unbind())
             }
             Some(Err(msg)) => Err(agent
                 .throw_exception(ExceptionType::Error, msg, gc.nogc())
@@ -5232,22 +5262,17 @@ pub(crate) fn render_canvas_to_texture(
 /// Sharing the window's GPU device avoids incompatible textures during presentation.
 fn acquire_device_and_queue(
     host_data: &HostData<crate::RuntimeMacroTask>,
-) -> (wgpu::Device, wgpu::Queue) {
+) -> Result<(wgpu::Device, wgpu::Queue), String> {
     #[cfg(feature = "window")]
     {
         let mut storage = host_data.storage.borrow_mut();
         if let Some(state) = storage.get_mut::<crate::ext::window::state::WindowingState>() {
-            match state.ensure_gpu() {
-                Ok(gpu) => return (gpu.device.clone(), gpu.queue.clone()),
-                Err(e) => {
-                    // Loud failure keeps the error close to the root cause.
-                    // Silent fallback would produce a second, independent
-                    // wgpu::Device; any later bridge call would then crash
-                    // with a device-mismatch error with no backtrace to
-                    // this moment.
-                    panic!("[andromeda/canvas] shared WindowingGpu init failed: {e}");
-                }
-            }
+            // No fallback to a standalone device: a second wgpu::Device would
+            // fail later with a device-mismatch error. Return the error instead of panicking.
+            return state
+                .ensure_gpu()
+                .map(|gpu| (gpu.device.clone(), gpu.queue.clone()))
+                .map_err(|e| format!("shared WindowingGpu init failed: {e}"));
         }
     }
     #[cfg(not(feature = "window"))]
@@ -5257,10 +5282,10 @@ fn acquire_device_and_queue(
     create_wgpu_device_sync()
 }
 
-fn create_wgpu_device_sync() -> (wgpu::Device, wgpu::Queue) {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+fn create_wgpu_device_sync() -> Result<(wgpu::Device, wgpu::Queue), String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::all(),
-        ..Default::default()
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
 
     let adapter =
@@ -5268,8 +5293,9 @@ fn create_wgpu_device_sync() -> (wgpu::Device, wgpu::Queue) {
             power_preference: wgpu::PowerPreference::default(),
             compatible_surface: None,
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         }))
-        .unwrap();
+        .map_err(|e| format!("failed to request wgpu adapter: {e}"))?;
 
     let (device, queue) =
         futures::executor::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -5279,8 +5305,9 @@ fn create_wgpu_device_sync() -> (wgpu::Device, wgpu::Queue) {
             memory_hints: Default::default(),
             trace: wgpu::Trace::default(),
             experimental_features: wgpu::ExperimentalFeatures::default(),
+            default_queue: Default::default(),
         }))
-        .unwrap();
+        .map_err(|e| format!("failed to request wgpu device: {e}"))?;
 
-    (device, queue)
+    Ok((device, queue))
 }

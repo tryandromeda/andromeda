@@ -161,11 +161,31 @@ function encodeFormData(formData: FormData, boundary: string): Uint8Array {
       );
       parts.push(encoder.encode(`Content-Type: ${contentType}\r\n\r\n`));
 
-      // This is synchronous for simplicity
-      // In a real implementation, we might want to handle this asynchronously
-      // For now, we'll need to add a sync way to read the blob
-      // This is a limitation that will need to be addressed
-      throw new Error("File upload in FormData not yet supported");
+      // Read the Blob/File bytes synchronously (comma-separated byte values)
+      const blobId = (value as any)._blobId;
+      if (blobId === undefined || blobId === null) {
+        throw new TypeError(
+          "Cannot encode FormData entry: file has no readable blob id",
+        );
+      }
+      const data = (globalThis as any).__andromeda__.internal_blob_stream(
+        blobId,
+      );
+      // null/undefined means an invalid blob id ("" is a legitimately empty file)
+      if (data === undefined || data === null) {
+        throw new TypeError(
+          "Cannot encode FormData entry: blob data unavailable",
+        );
+      }
+      const fileBytes = data === "" ?
+        new Uint8Array(0) :
+        new Uint8Array(
+          data.split(",")
+            .map((b: string) => parseInt(b, 10))
+            .filter((b: number) => !isNaN(b)),
+        );
+      parts.push(fileBytes);
+      parts.push(encoder.encode("\r\n"));
     }
   }
 

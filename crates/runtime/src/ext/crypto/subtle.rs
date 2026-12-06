@@ -4,11 +4,11 @@
 
 use andromeda_core::HostData;
 use nova_vm::{
-    ecmascript::{Agent, ArgumentsList, JsResult, Value},
+    ecmascript::{Agent, ArgumentsList, JsResult, Value, uint8_array_copy_to_vec},
     engine::{Bindable, GcScope},
 };
 use rand::SecureRandom;
-use ring::{aead, digest, hmac, rand};
+use ring::{aead, digest, hmac, pbkdf2, rand};
 use std::collections::HashMap;
 
 use crate::RuntimeMacroTask;
@@ -165,34 +165,18 @@ impl SubtleCrypto {
     }
 
     /// Helper function to extract bytes from a Value (Uint8Array or similar)
+    /// Unsupported values are an error, not a stringified fallback.
     fn extract_bytes_from_value(
         agent: &mut Agent,
         value: Value,
-        gc: GcScope<'_, '_>,
+        _gc: GcScope<'_, '_>,
     ) -> Result<Vec<u8>, String> {
-        // Try to convert to string first as a fallback
-        if let Ok(str_value) = value.to_string(agent, gc) {
-            let string_data = str_value.as_str(agent).ok_or("Invalid string")?;
-            // If it looks like hex data, try to decode it
-            if string_data.chars().all(|c| c.is_ascii_hexdigit()) && string_data.len() % 2 == 0 {
-                let mut bytes = Vec::new();
-                for chunk in string_data.as_bytes().chunks(2) {
-                    if let Ok(byte_str) = std::str::from_utf8(chunk)
-                        && let Ok(byte_val) = u8::from_str_radix(byte_str, 16)
-                    {
-                        bytes.push(byte_val);
-                    }
-                }
-                if !bytes.is_empty() {
-                    return Ok(bytes);
-                }
-            }
-            // Otherwise treat as UTF-8 string
-            Ok(string_data.as_bytes().to_vec())
-        } else {
-            // For now, return a test message when we can't extract properly
-            // TODO Implement proper TypedArray extraction when Nova VM supports it
-            Ok("Secret message!".as_bytes().to_vec())
+        match value {
+            Value::Uint8Array(ta) => Ok(uint8_array_copy_to_vec(agent, ta)),
+            Value::ArrayBuffer(ab) => Ok(ab.as_slice(agent).to_vec()),
+            _ => Err("Expected a Uint8Array or ArrayBuffer; other views must be \
+                 converted to a Uint8Array first"
+                .to_string()),
         }
     }
 
@@ -1257,15 +1241,393 @@ impl SubtleCrypto {
         _args: ArgumentsList,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        // TODO Implement bit derivation functionality
+        // CryptoKey plumbing is still a JSON-string stand-in. PBKDF2 deriveBits goes through `pbkdf2`.
         let gc = gc.into_nogc();
         Err(agent
             .throw_exception_with_static_message(
                 nova_vm::ecmascript::ExceptionType::Error,
-                "deriveBits not yet implemented",
+                "deriveBits is only implemented for PBKDF2; other algorithms are not yet supported",
                 gc,
             )
             .unbind())
+    }
+
+    /// PBKDF2 on flat arguments, so password hashing runs in one native call.
+    ///
+    /// Arguments are `(hash, passwordBase64, saltBase64, iterations, byteLength)`.
+    pub fn pbkdf2<'gc>(
+        agent: &mut Agent,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        fn to_usize(agent: &mut Agent, value: Value, gc: GcScope<'_, '_>) -> Option<usize> {
+            if let Value::Integer(i) = value {
+                let n = i.into_i64();
+                return if n > 0 { Some(n as usize) } else { None };
+            }
+            // Any other numeric representation: go through its string form
+            let text = value.to_string(agent, gc).ok()?;
+            let text = text.as_str(agent)?;
+            text.parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n >= 1.0)
+                .map(|n| n as usize)
+        }
+
+        let hash_value = args[0];
+        let password_value = args[1];
+        let salt_value = args[2];
+        let iterations_value = args[3];
+        let length_value = args[4];
+
+        let hash_name = match hash_value.to_string(agent, gc.reborrow()) {
+            Ok(s) => s.as_str(agent).unwrap_or("").to_string(),
+            Err(_) => String::new(),
+        };
+        let algorithm = match hash_name.as_str() {
+            "SHA-1" => pbkdf2::PBKDF2_HMAC_SHA1,
+            "SHA-256" => pbkdf2::PBKDF2_HMAC_SHA256,
+            "SHA-384" => pbkdf2::PBKDF2_HMAC_SHA384,
+            "SHA-512" => pbkdf2::PBKDF2_HMAC_SHA512,
+            _ => {
+                let gc = gc.into_nogc();
+                return Err(agent
+                    .throw_exception_with_static_message(
+                        nova_vm::ecmascript::ExceptionType::Error,
+                        "PBKDF2 hash must be SHA-1, SHA-256, SHA-384 or SHA-512",
+                        gc,
+                    )
+                    .unbind());
+            }
+        };
+
+        let mut decode = |value: Value, gc: GcScope<'_, '_>| -> Option<Vec<u8>> {
+            let text = value.to_string(agent, gc).ok()?;
+            let text = text.as_str(agent)?.to_string();
+            base64_simd::STANDARD.decode_to_vec(text.as_bytes()).ok()
+        };
+
+        let password = decode(password_value, gc.reborrow());
+        let salt = decode(salt_value, gc.reborrow());
+        let (password, salt) = match (password, salt) {
+            (Some(p), Some(s)) => (p, s),
+            _ => {
+                let gc = gc.into_nogc();
+                return Err(agent
+                    .throw_exception_with_static_message(
+                        nova_vm::ecmascript::ExceptionType::Error,
+                        "PBKDF2 password and salt must be base64",
+                        gc,
+                    )
+                    .unbind());
+            }
+        };
+
+        let iterations = to_usize(agent, iterations_value, gc.reborrow());
+        let byte_length = to_usize(agent, length_value, gc.reborrow());
+        // ring panics on zero iterations or zero-length output; also cap the length
+        let (iterations, byte_length) = match (iterations, byte_length) {
+            (Some(i), Some(l)) if l <= 1024 => (i, l),
+            _ => {
+                let gc = gc.into_nogc();
+                return Err(agent
+                    .throw_exception_with_static_message(
+                        nova_vm::ecmascript::ExceptionType::Error,
+                        "PBKDF2 iterations must be >= 1 and length must be 1..=1024 bytes",
+                        gc,
+                    )
+                    .unbind());
+            }
+        };
+        let iterations = match std::num::NonZeroU32::new(iterations.min(u32::MAX as usize) as u32) {
+            Some(n) => n,
+            None => {
+                let gc = gc.into_nogc();
+                return Err(agent
+                    .throw_exception_with_static_message(
+                        nova_vm::ecmascript::ExceptionType::Error,
+                        "PBKDF2 iterations must be >= 1",
+                        gc,
+                    )
+                    .unbind());
+            }
+        };
+
+        let mut out = vec![0u8; byte_length];
+        pbkdf2::derive(algorithm, iterations, &salt, &password, &mut out);
+
+        let base64_string = base64_simd::STANDARD.encode_to_string(&out);
+        Ok(
+            nova_vm::ecmascript::String::from_string(agent, base64_string, gc.nogc())
+                .unbind()
+                .into(),
+        )
+    }
+
+    /// Stateless byte operations for the JS-side raw keys (HMAC, AES-CTR, Ed25519, X25519).
+    /// Arguments are strings (base64 for bytes). Returns base64, or "1"/"0" for verify ops.
+    pub fn raw_op<'gc>(
+        agent: &mut Agent,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let text_args = Self::raw_op_args(agent, &args, gc.reborrow());
+        let result = Self::run_raw_op(&text_args);
+        match result {
+            Ok(text) => Ok(
+                nova_vm::ecmascript::String::from_string(agent, text, gc.nogc())
+                    .unbind()
+                    .into(),
+            ),
+            Err(message) => {
+                let gc = gc.into_nogc();
+                Err(agent
+                    .throw_exception(nova_vm::ecmascript::ExceptionType::Error, message, gc)
+                    .unbind())
+            }
+        }
+    }
+
+    /// The op's arguments as strings. Byte arguments are base64-encoded natively since JS is too slow.
+    fn raw_op_args(
+        agent: &mut Agent,
+        args: &ArgumentsList,
+        mut gc: GcScope<'_, '_>,
+    ) -> Vec<String> {
+        let mut text_args = Vec::with_capacity(5);
+        for index in 0..5 {
+            let value = args.get(index);
+            let text = if value.is_undefined() {
+                String::new()
+            } else if let Value::Uint8Array(array) = value {
+                base64_simd::STANDARD
+                    .encode_to_string(nova_vm::ecmascript::uint8_array_copy_to_vec(agent, array))
+            } else {
+                match value.to_string(agent, gc.reborrow()) {
+                    Ok(s) => s.as_str(agent).unwrap_or("").to_string(),
+                    Err(_) => String::new(),
+                }
+            };
+            text_args.push(text);
+        }
+        text_args
+    }
+
+    /// Like `raw_op`, for ops that produce bytes: returns a Uint8Array.
+    pub fn raw_op_bytes<'gc>(
+        agent: &mut Agent,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let text_args = Self::raw_op_args(agent, &args, gc.reborrow());
+        let result = Self::run_raw_op(&text_args).and_then(|text| {
+            base64_simd::STANDARD
+                .decode_to_vec(text.as_bytes())
+                .map_err(|_| "internal error: op result isn't bytes".to_string())
+        });
+        match result {
+            Ok(bytes) => {
+                let array = nova_vm::ecmascript::uint8_array_from_slice(agent, &bytes, gc.nogc())
+                    .map_err(|error| error.unbind())?;
+                Ok(Value::from(array).unbind())
+            }
+            Err(message) => {
+                let gc = gc.into_nogc();
+                Err(agent
+                    .throw_exception(nova_vm::ecmascript::ExceptionType::Error, message, gc)
+                    .unbind())
+            }
+        }
+    }
+
+    fn run_raw_op(args: &[String]) -> Result<String, String> {
+        fn bytes(text: &str, what: &str) -> Result<Vec<u8>, String> {
+            base64_simd::STANDARD
+                .decode_to_vec(text.as_bytes())
+                .map_err(|_| format!("{what} must be base64"))
+        }
+        fn array32(data: Vec<u8>, what: &str) -> Result<[u8; 32], String> {
+            data.try_into()
+                .map_err(|_| format!("{what} must be exactly 32 bytes"))
+        }
+        fn hmac_algorithm(hash: &str) -> Result<hmac::Algorithm, String> {
+            match hash {
+                "SHA-1" => Ok(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY),
+                "SHA-256" => Ok(hmac::HMAC_SHA256),
+                "SHA-384" => Ok(hmac::HMAC_SHA384),
+                "SHA-512" => Ok(hmac::HMAC_SHA512),
+                _ => Err(format!("Unsupported HMAC hash: {hash}")),
+            }
+        }
+        let encode = |data: &[u8]| base64_simd::STANDARD.encode_to_string(data);
+        let flag = |ok: bool| if ok { "1" } else { "0" }.to_string();
+
+        match args[0].as_str() {
+            "hmac-sign" => {
+                let key = hmac::Key::new(hmac_algorithm(&args[1])?, &bytes(&args[2], "key")?);
+                Ok(encode(hmac::sign(&key, &bytes(&args[3], "data")?).as_ref()))
+            }
+            "hmac-verify" => {
+                let key = hmac::Key::new(hmac_algorithm(&args[1])?, &bytes(&args[2], "key")?);
+                // ring compares in constant time.
+                Ok(flag(
+                    hmac::verify(&key, &bytes(&args[3], "data")?, &bytes(&args[4], "mac")?).is_ok(),
+                ))
+            }
+            "aes-ctr" => {
+                let length: u32 = args[4]
+                    .parse()
+                    .map_err(|_| "AES-CTR length must be a number".to_string())?;
+                let counter = array16(bytes(&args[2], "counter")?)?;
+                let output = aes_ctr(
+                    &bytes(&args[1], "key")?,
+                    counter,
+                    length,
+                    &bytes(&args[3], "data")?,
+                )?;
+                Ok(encode(&output))
+            }
+            "ed25519-public" => {
+                let seed = bytes(&args[1], "seed")?;
+                let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&seed)
+                    .map_err(|_| "Invalid Ed25519 private key".to_string())?;
+                use ring::signature::KeyPair;
+                Ok(encode(pair.public_key().as_ref()))
+            }
+            "ed25519-sign" => {
+                let seed = bytes(&args[1], "seed")?;
+                let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&seed)
+                    .map_err(|_| "Invalid Ed25519 private key".to_string())?;
+                Ok(encode(pair.sign(&bytes(&args[2], "data")?).as_ref()))
+            }
+            "ed25519-verify" => {
+                let public = bytes(&args[1], "public key")?;
+                let key =
+                    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public);
+                Ok(flag(
+                    key.verify(&bytes(&args[2], "data")?, &bytes(&args[3], "signature")?)
+                        .is_ok(),
+                ))
+            }
+            "x25519-public" => {
+                let secret = x25519_dalek::StaticSecret::from(array32(
+                    bytes(&args[1], "private key")?,
+                    "An X25519 private key",
+                )?);
+                Ok(encode(x25519_dalek::PublicKey::from(&secret).as_bytes()))
+            }
+            "x25519-derive" => {
+                let secret = x25519_dalek::StaticSecret::from(array32(
+                    bytes(&args[1], "private key")?,
+                    "An X25519 private key",
+                )?);
+                let public = x25519_dalek::PublicKey::from(array32(
+                    bytes(&args[2], "public key")?,
+                    "An X25519 public key",
+                )?);
+                Ok(encode(secret.diffie_hellman(&public).as_bytes()))
+            }
+            "p256-public" => {
+                let secret = p256_secret(&bytes(&args[1], "private key")?)?;
+                Ok(encode(
+                    secret.public_key().to_encoded_point(false).as_bytes(),
+                ))
+            }
+            "p256-normalize-public" => {
+                let public = p256_public(&bytes(&args[1], "public key")?)?;
+                Ok(encode(public.to_encoded_point(false).as_bytes()))
+            }
+            "p256-pkcs8-decode" => {
+                use p256::pkcs8::DecodePrivateKey;
+                let secret = p256::SecretKey::from_pkcs8_der(&bytes(&args[1], "key")?)
+                    .map_err(|_| "Invalid P-256 PKCS #8 key".to_string())?;
+                Ok(encode(&secret.to_bytes()))
+            }
+            "p256-pkcs8-encode" => {
+                use p256::pkcs8::EncodePrivateKey;
+                let secret = p256_secret(&bytes(&args[1], "private key")?)?;
+                let der = secret
+                    .to_pkcs8_der()
+                    .map_err(|_| "Could not encode the P-256 key".to_string())?;
+                Ok(encode(der.as_bytes()))
+            }
+            "p256-spki-decode" => {
+                use p256::pkcs8::DecodePublicKey;
+                let public = p256::PublicKey::from_public_key_der(&bytes(&args[1], "key")?)
+                    .map_err(|_| "Invalid P-256 SubjectPublicKeyInfo".to_string())?;
+                Ok(encode(public.to_encoded_point(false).as_bytes()))
+            }
+            "p256-spki-encode" => {
+                use p256::pkcs8::EncodePublicKey;
+                let public = p256_public(&bytes(&args[1], "public key")?)?;
+                let der = public
+                    .to_public_key_der()
+                    .map_err(|_| "Could not encode the P-256 key".to_string())?;
+                Ok(encode(der.as_bytes()))
+            }
+            "ecdsa-p256-sign" => {
+                use p256::ecdsa::signature::hazmat::PrehashSigner;
+                let secret = p256_secret(&bytes(&args[2], "private key")?)?;
+                let digest = sha_digest(&args[1], &bytes(&args[3], "data")?)?;
+                let signature: p256::ecdsa::Signature = p256::ecdsa::SigningKey::from(secret)
+                    .sign_prehash(&digest)
+                    .map_err(|_| "ECDSA signing failed".to_string())?;
+                Ok(encode(&signature.to_bytes()))
+            }
+            "ecdsa-p256-verify" => {
+                use p256::ecdsa::signature::hazmat::PrehashVerifier;
+                let public = p256_public(&bytes(&args[2], "public key")?)?;
+                let digest = sha_digest(&args[1], &bytes(&args[3], "data")?)?;
+                // A signature of the wrong length is simply invalid, not an error.
+                let valid = p256::ecdsa::Signature::from_slice(&bytes(&args[4], "signature")?)
+                    .map(|signature| {
+                        p256::ecdsa::VerifyingKey::from(public)
+                            .verify_prehash(&digest, &signature)
+                            .is_ok()
+                    })
+                    .unwrap_or(false);
+                Ok(flag(valid))
+            }
+            "ecdh-p256-derive" => {
+                let secret = p256_secret(&bytes(&args[1], "private key")?)?;
+                let public = p256_public(&bytes(&args[2], "public key")?)?;
+                let shared =
+                    p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), public.as_affine());
+                Ok(encode(shared.raw_secret_bytes()))
+            }
+            "aes-gcm-encrypt" | "aes-gcm-decrypt" => {
+                use ring::aead;
+                let key_bytes = bytes(&args[1], "key")?;
+                let algorithm = match key_bytes.len() {
+                    16 => &aead::AES_128_GCM,
+                    32 => &aead::AES_256_GCM,
+                    _ => {
+                        return Err(
+                            "NotSupportedError: AES-GCM supports 128 and 256 bit keys".to_string()
+                        );
+                    }
+                };
+                let nonce = aead::Nonce::try_assume_unique_for_key(&bytes(&args[2], "iv")?)
+                    .map_err(|_| "NotSupportedError: AES-GCM needs a 96 bit iv".to_string())?;
+                let key = aead::LessSafeKey::new(
+                    aead::UnboundKey::new(algorithm, &key_bytes)
+                        .map_err(|_| "Invalid AES-GCM key".to_string())?,
+                );
+                let aad = bytes(&args[4], "additional data")?;
+                let mut data = bytes(&args[3], "data")?;
+                if args[0] == "aes-gcm-encrypt" {
+                    key.seal_in_place_append_tag(nonce, aead::Aad::from(&aad), &mut data)
+                        .map_err(|_| "OperationError: AES-GCM encryption failed".to_string())?;
+                    Ok(encode(&data))
+                } else {
+                    let plaintext = key
+                        .open_in_place(nonce, aead::Aad::from(&aad), &mut data)
+                        .map_err(|_| "OperationError: AES-GCM decryption failed".to_string())?;
+                    Ok(encode(plaintext))
+                }
+            }
+            other => Err(format!("Unknown crypto operation: {other}")),
+        }
     }
 
     pub fn wrap_key<'gc>(
@@ -1299,4 +1661,81 @@ impl SubtleCrypto {
             )
             .unbind())
     }
+}
+
+use p256::elliptic_curve::sec1::ToEncodedPoint;
+
+fn p256_secret(data: &[u8]) -> Result<p256::SecretKey, String> {
+    if data.len() != 32 {
+        return Err("A P-256 private key must be 32 bytes".to_string());
+    }
+    p256::SecretKey::from_bytes(p256::FieldBytes::from_slice(data))
+        .map_err(|_| "Invalid P-256 private key".to_string())
+}
+
+fn p256_public(data: &[u8]) -> Result<p256::PublicKey, String> {
+    p256::PublicKey::from_sec1_bytes(data).map_err(|_| "Invalid P-256 public key".to_string())
+}
+
+fn sha_digest(hash: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let algorithm = match hash {
+        "SHA-1" => &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+        "SHA-256" => &ring::digest::SHA256,
+        "SHA-384" => &ring::digest::SHA384,
+        "SHA-512" => &ring::digest::SHA512,
+        _ => return Err(format!("Unsupported hash: {hash}")),
+    };
+    Ok(ring::digest::digest(algorithm, data).as_ref().to_vec())
+}
+
+fn array16(data: Vec<u8>) -> Result<[u8; 16], String> {
+    data.try_into()
+        .map_err(|_| "The AES-CTR counter must be exactly 16 bytes".to_string())
+}
+
+/// AES-CTR as WebCrypto defines it: the rightmost `length` bits of the counter block are the counter.
+fn aes_ctr(key: &[u8], counter: [u8; 16], length: u32, data: &[u8]) -> Result<Vec<u8>, String> {
+    use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
+
+    if length == 0 || length > 128 {
+        return Err("AES-CTR length must be between 1 and 128".to_string());
+    }
+    // Refuse to reuse keystream: the counter bits must not wrap within one call
+    let blocks = data.len().div_ceil(16) as u128;
+    if length < 128 && blocks > (1u128 << length) {
+        return Err("AES-CTR data is too long for the counter length".to_string());
+    }
+
+    enum Cipher {
+        Aes128(aes::Aes128),
+        Aes192(aes::Aes192),
+        Aes256(aes::Aes256),
+    }
+    let cipher = match key.len() {
+        16 => Cipher::Aes128(aes::Aes128::new(GenericArray::from_slice(key))),
+        24 => Cipher::Aes192(aes::Aes192::new(GenericArray::from_slice(key))),
+        32 => Cipher::Aes256(aes::Aes256::new(GenericArray::from_slice(key))),
+        _ => return Err("AES keys must be 16, 24 or 32 bytes".to_string()),
+    };
+
+    let mask: u128 = if length == 128 {
+        u128::MAX
+    } else {
+        (1u128 << length) - 1
+    };
+    let start = u128::from_be_bytes(counter);
+    let nonce = start & !mask;
+    let mut count = start & mask;
+    let mut output = Vec::with_capacity(data.len());
+    for chunk in data.chunks(16) {
+        let mut block = GenericArray::clone_from_slice(&(nonce | count).to_be_bytes());
+        match &cipher {
+            Cipher::Aes128(c) => c.encrypt_block(&mut block),
+            Cipher::Aes192(c) => c.encrypt_block(&mut block),
+            Cipher::Aes256(c) => c.encrypt_block(&mut block),
+        }
+        output.extend(chunk.iter().zip(block.iter()).map(|(a, b)| a ^ b));
+        count = count.wrapping_add(1) & mask;
+    }
+    Ok(output)
 }

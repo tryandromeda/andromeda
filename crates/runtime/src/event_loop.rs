@@ -21,14 +21,18 @@ pub enum RuntimeMacroTask {
     ClearTimeout(TimeoutId),
     /// Run a cron job.
     RunCron(CronId),
+    /// A signal arrived: run its JS listener (see `Andromeda.addSignalListener`).
+    DispatchSignal(i32),
     /// Clear a cron job.
     ClearCron(CronId),
     /// Resolve a promise with a pre-created Value.
     ResolvePromiseWithValue(Global<Value<'static>>, Global<Value<'static>>),
     /// Resolve a promise with a string value.
     ResolvePromiseWithString(Global<Value<'static>>, String),
-    /// Resolve a promise with bytes as Uint8Array.
+    /// Resolve a promise with bytes encoded as a hex string.
     ResolvePromiseWithBytes(Global<Value<'static>>, Vec<u8>),
+    /// Resolve a promise with a native Uint8Array instead of a string encoding.
+    ResolvePromiseWithUint8Array(Global<Value<'static>>, Vec<u8>),
     /// Reject a promise with an error message.
     RejectPromise(Global<Value<'static>>, String),
     /// Register a TLS stream into the runtime resource table and resolve a promise with its rid.

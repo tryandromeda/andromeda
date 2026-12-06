@@ -9,7 +9,7 @@ repository.workspace = true
 readme = "../../README.md"
 
 [features]
-default = ["window"]
+default = ["window", "jsx"]
 hotpath = [
     "hotpath/hotpath",
     "andromeda-core/hotpath",
@@ -19,6 +19,7 @@ hotpath-alloc = ["hotpath", "hotpath/hotpath-alloc"]
 hotpath-cloud = ["hotpath", "hotpath/hotpath-cloud"]
 hotpath-callgrind = ["hotpath", "hotpath/hotpath-callgrind"]
 window = ["andromeda-runtime/window"]
+jsx = ["andromeda-runtime/jsx", "andromeda-core/jsx"]
 
 [lib]
 name = "andromeda"
@@ -37,41 +38,17 @@ path = "src/bin/wpt.rs"
 name = "andromeda-installer"
 path = "src/bin/installer.rs"
 
-# Satellite executables provide task-specific entry points.
-[[bin]]
-name = "andromeda-run"
-path = "src/bin/satellite_run.rs"
-
-[[bin]]
-name = "andromeda-compile"
-path = "src/bin/satellite_compile.rs"
-
-[[bin]]
-name = "andromeda-fmt"
-path = "src/bin/satellite_fmt.rs"
-
-[[bin]]
-name = "andromeda-lint"
-path = "src/bin/satellite_lint.rs"
-
-[[bin]]
-name = "andromeda-bundle"
-path = "src/bin/satellite_bundle.rs"
-
 [dependencies]
 clap.workspace = true
 clap_complete.workspace = true
 console.workspace = true
-dprint-core.workspace = true
-dprint-plugin-typescript.workspace = true
-dprint-plugin-json.workspace = true
-indexmap.workspace = true
 reedline.workspace = true
 nu-ansi-term.workspace = true
 nova_vm.workspace = true
 andromeda-core.workspace = true
 andromeda-runtime = { workspace = true, features = [
     "typescript",
+    "jsx",
     "annex-b",
     "proposals",
 ] }
@@ -91,17 +68,13 @@ oxc_transformer.workspace = true
 owo-colors.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
+sha2.workspace = true
+url.workspace = true
 serde.workspace = true
 regex.workspace = true
 anymap.workspace = true
 tokio = { workspace = true, features = ["io-std", "macros", "rt-multi-thread"] }
 libsui.workspace = true
-tower-lsp.workspace = true
-lsp-types.workspace = true
-futures.workspace = true
-log.workspace = true
-env_logger.workspace = true
-glob.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 toml.workspace = true

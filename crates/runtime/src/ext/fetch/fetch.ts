@@ -38,18 +38,18 @@ function setRequestHeader(request: any, name: string, value: string) {
       request.headers = {};
     }
     request.headers[name] = value;
+  }
 
-    if (request.headersList && Array.isArray(request.headersList)) {
-      const lowerName = name.toLowerCase();
-      const existingIndex = request.headersList.findIndex(
-        ([headerName]: [string, string]) =>
-          headerName.toLowerCase() === lowerName,
-      );
-      if (existingIndex >= 0) {
-        request.headersList[existingIndex] = [name, value];
-      } else {
-        request.headersList.push([name, value]);
-      }
+  // Keep headersList in sync too, since that's what serializeHttp1Request writes
+  if (request.headersList && Array.isArray(request.headersList)) {
+    const lowerName = name.toLowerCase();
+    const existingIndex = request.headersList.findIndex(
+      ([headerName]: [string, string]) => headerName.toLowerCase() === lowerName,
+    );
+    if (existingIndex >= 0) {
+      request.headersList[existingIndex] = [name, value];
+    } else {
+      request.headersList.push([name, value]);
     }
   }
 }
@@ -69,6 +69,385 @@ function hexToUtf8(hex: string) {
     hex.match(/.{1,2}/g)!.map((b) => parseInt(b, 16)),
   );
   return new TextDecoder().decode(bytes);
+}
+
+// Decode a hex string into the exact bytes (binary-safe, no UTF-8 round-trip)
+function hexToBytes(hex: string): Uint8Array {
+  if (!hex) return new Uint8Array(0);
+  const len = hex.length >> 1;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = parseInt(hex.substr(i * 2, 2), 16);
+  }
+  return out;
+}
+
+// Sentinel resolved when an abort wins a race against a pending read.
+const ABORTED_SENTINEL = Symbol("aborted");
+
+// Race a pending promise against a signal's abort. Resolves to ABORTED_SENTINEL if the abort wins.
+function raceAbort<T>(p: Promise<T>, signal: any): Promise<T | symbol> {
+  if (!signal) return p as Promise<T | symbol>;
+  if (signal.aborted) return Promise.resolve(ABORTED_SENTINEL);
+  return new Promise<T | symbol>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (!settled) {
+        settled = true;
+        resolve(ABORTED_SENTINEL);
+      }
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => {
+        if (!settled) {
+          settled = true;
+          try {
+            signal.removeEventListener("abort", onAbort);
+          } catch (_e) { /* ignore */ }
+          resolve(v);
+        }
+      },
+      (e) => {
+        if (!settled) {
+          settled = true;
+          try {
+            signal.removeEventListener("abort", onAbort);
+          } catch (_e) { /* ignore */ }
+          reject(e);
+        }
+      },
+    );
+  });
+}
+
+// Encode bytes as a lowercase hex string for the bytes<->JS boundary.
+function bytesToHex(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) {
+    s += bytes[i].toString(16).padStart(2, "0");
+  }
+  return s;
+}
+
+// Content codings this runtime can decode. Unsupported codings leave the body as-is.
+const SUPPORTED_CONTENT_CODINGS = new Set<string>([
+  "gzip",
+  "x-gzip",
+  "deflate",
+  "br",
+  "zstd",
+  "identity",
+]);
+
+// Apply Content-Encoding decoding right-to-left, at most 4 layers.
+// Unsupported codings leave the body untouched. Returns null on a decode failure.
+function applyContentEncodings(
+  responseHeaders: [string, string][],
+  responseBody: Uint8Array | null,
+): { headers: [string, string][]; body: Uint8Array | null } | null {
+  if (!responseBody || responseBody.length === 0) {
+    return { headers: responseHeaders, body: responseBody };
+  }
+  // Multiple Content-Encoding lines are equivalent to one comma-joined list
+  const ceIndices: number[] = [];
+  for (let i = 0; i < responseHeaders.length; i++) {
+    if (responseHeaders[i][0].toLowerCase() === "content-encoding") {
+      ceIndices.push(i);
+    }
+  }
+  if (ceIndices.length === 0) {
+    return { headers: responseHeaders, body: responseBody };
+  }
+
+  const codings = ceIndices
+    .map((i) => responseHeaders[i][1])
+    .join(",")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length > 0);
+  if (codings.length === 0) return { headers: responseHeaders, body: responseBody };
+  // Bomb guard: refuse absurd coding chains.
+  if (codings.length > 4) return null;
+  // Unsupported coding anywhere: leave the body as-is
+  if (codings.some((c) => !SUPPORTED_CONTENT_CODINGS.has(c))) {
+    return { headers: responseHeaders, body: responseBody };
+  }
+
+  let hex = bytesToHex(responseBody);
+  for (let i = codings.length - 1; i >= 0; i--) {
+    const res = (globalThis as any).__andromeda__.internal_decompress(
+      hex,
+      codings[i],
+    );
+    if (typeof res !== "string" || res.startsWith("Error:")) {
+      return null;
+    }
+    hex = res;
+  }
+
+  const body = hexToBytes(hex);
+  // Drop the Content-Encoding lines and reconcile Content-Length
+  const ceSet = new Set(ceIndices);
+  const headers = responseHeaders.filter((_, i) => !ceSet.has(i));
+  const clIdx = headers.findIndex(([n]) =>
+    n.toLowerCase() === "content-length"
+  );
+  if (clIdx >= 0) {
+    headers[clIdx] = ["Content-Length", String(body.length)];
+  } else {
+    headers.push(["Content-Length", String(body.length)]);
+  }
+  return { headers, body };
+}
+
+// Index of `needle` in `hay` starting at `from`, or -1
+function indexOfBytes(
+  hay: Uint8Array,
+  needle: number[],
+  from = 0,
+): number {
+  outer:
+  for (let i = from; i <= hay.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (hay[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+// Concatenate a list of Uint8Array chunks into one.
+function concatBytes(chunks: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
+// Strip HTTP/1.1 chunked framing from a body. Stops at the zero-size last chunk.
+function dechunkBytes(body: Uint8Array): Uint8Array {
+  const CRLF = [0x0d, 0x0a];
+  const out: Uint8Array[] = [];
+  let p = 0;
+  while (p < body.length) {
+    const crlf = indexOfBytes(body, CRLF, p);
+    if (crlf < 0) break;
+    const sizeLine = new TextDecoder().decode(body.subarray(p, crlf));
+    const sizeHex = sizeLine.split(";")[0].trim();
+    if (sizeHex === "") {
+      p = crlf + 2;
+      continue;
+    }
+    const size = parseInt(sizeHex, 16);
+    if (!Number.isFinite(size) || size < 0) break;
+    if (size === 0) break; // last-chunk (trailers ignored)
+    const dataStart = crlf + 2;
+    // Truncated: the declared chunk size runs past the buffer
+    if (dataStart + size > body.length) break;
+    out.push(body.subarray(dataStart, dataStart + size));
+    p = dataStart + size + 2; // skip data + trailing CRLF
+  }
+  return concatBytes(out);
+}
+
+// Serialize an HTTP/1.1 request (head + body bytes) for both TLS and TCP transports.
+// Default Accept/User-Agent are also added to request.headersList so redirects keep them.
+function serializeHttp1Request(
+  request: any,
+  host: string,
+  headers: [string, string][] | undefined,
+  bodyBytes: Uint8Array | null,
+  connection: "close" | "keep-alive" = "close",
+  // Streaming upload emits only the head with Transfer-Encoding chunked.
+  streaming = false,
+  requestTarget?: string,
+): Uint8Array {
+  const method = request.method || "GET";
+  const path = requestTarget ?? (request.currentURL.pathname + request.currentURL.search);
+
+  let head = `${method} ${path} HTTP/1.1\r\n`;
+  // URL.host keeps a non-default port, which Host must carry
+  head += `Host: ${request.currentURL.host || host}\r\n`;
+
+  // User-supplied header names, so defaults only fill gaps
+  const userHeaderNames = new Set<string>();
+  if (headers && Array.isArray(headers)) {
+    for (const [name, value] of headers) {
+      // Drop headers with CR/LF. Plain object/array headers bypass the Headers guard.
+      if (/[\r\n]/.test(name) || /[\r\n]/.test(String(value))) {
+        continue;
+      }
+      userHeaderNames.add(name.toLowerCase());
+      head += `${name}: ${value}\r\n`;
+    }
+  }
+
+  if (!userHeaderNames.has("accept")) {
+    head += `Accept: */*\r\n`;
+    if (Array.isArray(request.headersList)) {
+      request.headersList.push(["Accept", "*/*"]);
+    }
+  }
+  if (!userHeaderNames.has("user-agent")) {
+    const ver = typeof (__andromeda__ as any).internal_get_version === "function" ?
+      (__andromeda__ as any).internal_get_version() :
+      "0.0.0";
+    const ua = `Andromeda/${ver}`;
+    head += `User-Agent: ${ua}\r\n`;
+    if (Array.isArray(request.headersList)) {
+      request.headersList.push(["User-Agent", ua]);
+    }
+  }
+
+  // Streaming upload: declare chunked framing, the transport writes the body after
+  if (streaming) {
+    if (
+      !userHeaderNames.has("transfer-encoding") &&
+      !hasRequestHeader(request, "Transfer-Encoding")
+    ) {
+      head += `Transfer-Encoding: chunked\r\n`;
+    }
+    if (!hasRequestHeader(request, "Connection")) {
+      head += `Connection: ${connection}\r\n`;
+    }
+    head += `\r\n`;
+    return new TextEncoder().encode(head);
+  }
+
+  // Content-Length is the exact byte count of the body appended below
+  const body = bodyBytes && bodyBytes.length > 0 ? bodyBytes : null;
+  if (body && !hasRequestHeader(request, "Content-Length")) {
+    head += `Content-Length: ${body.length}\r\n`;
+  }
+
+  if (!hasRequestHeader(request, "Connection")) {
+    head += `Connection: ${connection}\r\n`;
+  }
+  head += `\r\n`;
+
+  const headBytes = new TextEncoder().encode(head);
+  if (!body) return headBytes;
+  const out = new Uint8Array(headBytes.length + body.length);
+  out.set(headBytes, 0);
+  out.set(body, headBytes.length);
+  return out;
+}
+
+// Parse a raw HTTP/1.1 response into status, headers and body bytes, stripping chunked framing.
+// Returns null without a header terminator or valid status line. Shared by the TLS and TCP transports.
+function parseHttp1Response(bytes: Uint8Array): {
+  status: number;
+  statusText: string;
+  responseHeaders: [string, string][];
+  responseBody: Uint8Array | null;
+} | null {
+  const CRLFCRLF = [0x0d, 0x0a, 0x0d, 0x0a];
+
+  // No header/body separator means the connection was cut mid-headers
+  let start = 0;
+  let sepIdx = indexOfBytes(bytes, CRLFCRLF, start);
+  if (sepIdx < 0) {
+    return null;
+  }
+
+  // Skip interim 1xx responses (bounded)
+  let interimSkips = 0;
+  while (interimSkips < 100) {
+    const headText = new TextDecoder().decode(bytes.subarray(start, sepIdx));
+    const firstLine = headText.split("\r\n")[0];
+    const interimMatch = firstLine.match(/HTTP\/\d\.\d (\d+)/);
+    if (
+      interimMatch && Number(interimMatch[1]) >= 100 &&
+      Number(interimMatch[1]) <= 199
+    ) {
+      start = sepIdx + 4;
+      sepIdx = indexOfBytes(bytes, CRLFCRLF, start);
+      if (sepIdx < 0) return null;
+      interimSkips++;
+      continue;
+    }
+    break;
+  }
+
+  const headerPart = new TextDecoder().decode(bytes.subarray(start, sepIdx));
+  let bodyBytes = bytes.subarray(sepIdx + 4);
+
+  // Parse status line
+  const lines = headerPart.split("\r\n");
+  const statusLine = lines[0];
+  const statusMatch = statusLine.match(/HTTP\/\d\.\d (\d+) (.*)/);
+  if (!statusMatch) {
+    return null;
+  }
+  const status = parseInt(statusMatch[1]);
+  const statusText = statusMatch[2];
+
+  // Parse headers
+  let responseHeaders: [string, string][] = [];
+  let isChunked = false;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    const colonIndex = line.indexOf(":");
+    if (colonIndex > 0) {
+      const name = line.substring(0, colonIndex).trim();
+      const value = line.substring(colonIndex + 1).trim();
+      responseHeaders.push([name, value]);
+      if (
+        name.toLowerCase() === "transfer-encoding" &&
+        value.toLowerCase().split(",").map((s) => s.trim()).includes(
+          "chunked",
+        )
+      ) {
+        isChunked = true;
+      }
+    }
+  }
+
+  // Strip HTTP/1.1 chunked framing
+  if (isChunked && bodyBytes.length > 0) {
+    bodyBytes = dechunkBytes(bodyBytes);
+  }
+
+  const responseBody: Uint8Array | null = bodyBytes.length > 0 ?
+    // Copy so the slice owns its memory
+    new Uint8Array(bodyBytes) :
+    null;
+
+  // Remove "chunked" from Transfer-Encoding (or the whole header) and set Content-Length
+  if (isChunked) {
+    const decodedLen = responseBody ? responseBody.length : 0;
+    const rewritten: [string, string][] = [];
+    for (const [name, value] of responseHeaders) {
+      if (name.toLowerCase() !== "transfer-encoding") {
+        rewritten.push([name, value]);
+        continue;
+      }
+      const remaining = value
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.toLowerCase() !== "chunked");
+      if (remaining.length > 0) {
+        rewritten.push([name, remaining.join(", ")]);
+      }
+    }
+    responseHeaders = rewritten;
+    const clIndex = responseHeaders.findIndex(([name]) =>
+      name.toLowerCase() === "content-length"
+    );
+    if (clIndex >= 0) {
+      responseHeaders[clIndex] = ["Content-Length", String(decodedLen)];
+    } else {
+      responseHeaders.push(["Content-Length", String(decodedLen)]);
+    }
+  }
+
+  return { status, statusText, responseHeaders, responseBody };
 }
 
 const networkError = (opts?: { cause?: unknown }) => ({
@@ -158,6 +537,13 @@ const andromedaFetch = (input: RequestInfo, init = undefined) => {
     body = requestObject.body || null;
     signal = requestObject.signal || null;
     destination = requestObject.destination || "";
+    // Keep the InnerBody so the transport can read the request body as bytes
+    const bodyInner =
+      (requestObject as any)[(globalThis as any).BODY_SYMBOL] || null;
+    // A raw ReadableStream body (duplex: "half") is sent as chunked frames
+    const streamingUpload =
+      (requestObject as any)[(globalThis as any).STREAMING_UPLOAD_SYMBOL] ===
+        true;
 
     request = {
       url: urlString,
@@ -179,6 +565,8 @@ const andromedaFetch = (input: RequestInfo, init = undefined) => {
       redirectMode: redirect,
       redirectCount: 0,
       body: body,
+      bodyInner: bodyInner,
+      streamingUpload: streamingUpload,
       signal: signal,
       client: null,
       window: null,
@@ -218,13 +606,55 @@ const andromedaFetch = (input: RequestInfo, init = undefined) => {
 
   let locallyAborted = false;
 
-  let controller = null;
+  // 10. Let controller be null.
+  let controller: any = null;
 
-  // TODO abort controller
+  // 11. Abort wiring. No implicit default timeout: AbortSignal.timeout has no clear
+  // handle and would keep the event loop alive after the fetch completes.
+  const signal: any = (request as any).signal || null;
+
+  const abortReason = () =>
+    signal?.reason ??
+      new DOMException("The operation was aborted.", "AbortError");
+
+  // Already aborted: reject immediately
+  if (signal && signal.aborted) {
+    p.reject(abortReason());
+    return p.promise;
+  }
+
+  let onFetchAbort: (() => void) | null = null;
+  const cleanupFetchAbort = () => {
+    if (onFetchAbort && signal) {
+      try {
+        signal.removeEventListener("abort", onFetchAbort);
+      } catch (_e) { /* ignore */ }
+      onFetchAbort = null;
+    }
+  };
+
+  // Register abort steps before fetching() so an abort during async setup isn't missed
+  if (signal) {
+    onFetchAbort = () => {
+      locallyAborted = true;
+      if (controller) {
+        controller.state = "aborted";
+        if (typeof controller.abort === "function") {
+          try {
+            controller.abort();
+          } catch (_e) { /* ignore */ }
+        }
+      }
+      p.reject(abortReason());
+    };
+    signal.addEventListener("abort", onFetchAbort, { once: true });
+  }
 
   controller = fetching({
     request,
     processResponse: (response: any) => {
+      // Settling, stop listening for aborts
+      cleanupFetchAbort();
       if (locallyAborted) {
         return;
       }
@@ -237,11 +667,36 @@ const andromedaFetch = (input: RequestInfo, init = undefined) => {
         return;
       }
 
+      // An opaque-redirect response has status 0, which the Response constructor rejects
+      if (response?.type === "opaqueredirect") {
+        const opaque = new Response(null, { status: 200 } as any);
+        for (
+          const [prop, value] of [
+            ["type", "opaqueredirect"],
+            ["status", 0],
+            ["url", ""],
+            ["redirected", false],
+          ] as [string, unknown][]
+        ) {
+          Object.defineProperty(opaque, prop, {
+            value,
+            writable: false,
+            enumerable: true,
+            configurable: true,
+          });
+        }
+        p.resolve(opaque);
+        return;
+      }
+
       // Create a Response object using the Response class
       // Convert body object to Uint8Array if needed
       let bodyData = null;
       if (response.body) {
-        if (response.body instanceof Uint8Array) {
+        if (response.body instanceof ReadableStream) {
+          // Socket-backed streaming body: pass the live stream to Response as-is
+          bodyData = response.body;
+        } else if (response.body instanceof Uint8Array) {
           bodyData = response.body;
         } else if (
           typeof response.body === "object" &&
@@ -317,6 +772,12 @@ const andromedaFetch = (input: RequestInfo, init = undefined) => {
     },
   });
 
+  // The signal may have aborted synchronously during fetching() setup
+  if (signal && signal.aborted && !locallyAborted && onFetchAbort) {
+    onFetchAbort();
+  }
+
+  // 13. Return p.
   return p.promise;
 };
 
@@ -560,22 +1021,7 @@ const mainFetch = async (fetchParams: any, recursive = false) => {
   }
 
 
-  // Handle URL object structure for HTTPS upgrade check
-  const currentUrlString = request.currentURL?.serialized ||
-    request.currentURL?.url ||
-    String(request.currentURL);
-  const currentParsedURL = new URL(currentUrlString);
-
-  if (
-    currentParsedURL.protocol === "http:" &&
-    currentParsedURL.hostname &&
-    currentParsedURL.hostname !== "localhost" &&
-    currentParsedURL.hostname !== "localhost."
-  ) {
-    // Update the URL object
-    const httpsUrl = currentUrlString.replace(/^http:/, "https:");
-    request.currentURL = new URL(httpsUrl);
-  }
+  // Step 10 upgrades to https only for Known HSTS Hosts. There's no HSTS registry, so skip it.
 
   const runRemainingSteps = async () => {
     if (response === null) {
@@ -611,16 +1057,16 @@ const mainFetch = async (fetchParams: any, recursive = false) => {
       }
 
       const isSameOrigin = currentParsedURL.origin === request.origin;
-      const isDataScheme = currentParsedURL.protocol === "data:";
+      const isLocalScheme = currentParsedURL.protocol === "data:" ||
+        currentParsedURL.protocol === "blob:" ||
+        currentParsedURL.protocol === "file:" ||
+        currentParsedURL.protocol === "about:";
       const isNavigateOrWebsocket = request.mode === "navigate" ||
         request.mode === "websocket";
 
-      // ↪︎ ︎︎︎request's current URL's origin is same origin with request's origin, and request's response tainting is "basic"
-      // ↪︎ request's current URL's scheme is "data"
-      // ↪︎ request's mode is "navigate" or "websocket"
       if (
         (isSameOrigin && request.responseTainting === "basic") ||
-        isDataScheme ||
+        isLocalScheme ||
         isNavigateOrWebsocket
       ) {
         request.responseTainting = "basic";
@@ -672,7 +1118,8 @@ const mainFetch = async (fetchParams: any, recursive = false) => {
     const responseIsFiltered = response &&
       (response.type === "basic" ||
         response.type === "cors" ||
-        response.type === "opaque");
+        response.type === "opaque" ||
+        response.type === "opaqueredirect");
     const shouldProcessComplexResponse = responseIsValid && !responseIsFiltered;
 
     if (shouldProcessComplexResponse) {
@@ -875,105 +1322,29 @@ const schemeFetch = async (fetchParams: any) => {
       return networkError();
     }
 
-    // ↪︎ "blob"
+    // Blob URL resolution backed by URL.createObjectURL.
     case "blob": {
-      const blobURLEntry = null;
-
-      if (request.method !== "GET" || blobURLEntry === null) {
+      if (request.method !== "GET") {
         return networkError();
       }
-
-      // TODO Implement determining the environment
-      const requestEnvironment = null;
-
-      const isTopLevelNavigation = request.destination === "document";
-
-      if (!isTopLevelNavigation && requestEnvironment === null) {
+      const store: Map<string, Blob> | undefined = (globalThis as any).__andromeda_blob_store;
+      const blob = store?.get(urlForScheme) ?? null;
+      if (!blob) {
         return networkError();
       }
-
-      const navigationOrEnvironment = isTopLevelNavigation ?
-        "navigation" :
-        requestEnvironment;
-
-      // TODO Implement obtaining blob object
-      const blob = null;
-
-      if (
-        !(blob && typeof blob === "object" && "size" in blob && "type" in blob)
-      ) {
-        return networkError();
-      }
-
-      const response: any = {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const type = blob.type || "";
+      return {
         type: "basic",
         status: 200,
         statusText: "OK",
-        headersList: [],
-        body: null,
+        headersList: [
+          ["Content-Length", String(bytes.length)],
+          ["Content-Type", type],
+        ],
+        body: bytes,
         urlList: [request.currentURL],
       };
-
-      const fullLength = blob.size;
-
-      const serializedFullLength = String(fullLength);
-
-      const type = blob.type || "";
-
-      if (
-        !(
-          request.headersList &&
-          typeof request.headersList.contains === "function" &&
-          request.headersList.contains("Range")
-        )
-      ) {
-        const bodyWithType = { body: new Uint8Array(), type: blob.type };
-        response.statusText = "OK";
-        response.body = bodyWithType.body;
-        response.headersList = [
-          ["Content-Length", serializedFullLength],
-          ["Content-Type", type],
-        ];
-      } //   14. Otherwise:
-      else {
-        response.rangeRequestedFlag = true;
-        const rangeHeader =
-          request.headersList && typeof request.headersList.get === "function" ?
-            request.headersList.get("Range") :
-            null;
-        const rangeValue = rangeHeader ? [0, 100] : null;
-        if (rangeValue === null) {
-          return networkError();
-        }
-        let [rangeStart, rangeEnd] = rangeValue;
-        if (rangeStart === null) {
-          rangeStart = fullLength - rangeEnd!;
-          rangeEnd = rangeStart + rangeEnd! - 1;
-        } //      7. Otherwise:
-        else {
-          if (rangeStart >= fullLength) {
-            return networkError();
-          }
-          if (rangeEnd === null || rangeEnd >= fullLength) {
-            rangeEnd = fullLength - 1;
-          }
-        }
-        const slicedBlob = { size: rangeEnd + 1 - rangeStart, type };
-        const slicedBodyWithType = {
-          body: new Uint8Array(),
-          type: slicedBlob.type,
-        };
-        response.body = slicedBodyWithType.body;
-        const serializedSlicedLength = String(slicedBlob.size);
-        const contentRange = `bytes ${rangeStart}-${rangeEnd}/${fullLength}`;
-        response.status = 206;
-        response.headersList = [
-          ["Content-Length", serializedSlicedLength],
-          ["Content-Type", type],
-          ["Content-Range", contentRange],
-        ];
-      }
-      return response;
     }
 
     // ↪︎ "data"
@@ -1057,13 +1428,17 @@ const schemeFetch = async (fetchParams: any) => {
           return networkError();
         }
 
-        // Read the file asynchronously
-        const readFileAsync = (__andromeda__ as any).internal_read_file_async;
-        if (!readFileAsync) {
-          return networkError();
+        // Read the file asynchronously.
+        let body: Uint8Array | string;
+        if (typeof (__andromeda__ as any).fs_op === "function") {
+          body = await (__andromeda__ as any).fs_op("readFile", filePath);
+        } else {
+          const readFileAsync = (__andromeda__ as any).internal_read_file_async;
+          if (!readFileAsync) {
+            return networkError();
+          }
+          body = await readFileAsync(filePath);
         }
-
-        const body = await readFileAsync(filePath);
 
         // Detect MIME type from file extension
         const getMimeType = (path: string): string => {
@@ -1229,6 +1604,818 @@ const httpFetch = async (fetchParams: any, makeCORSPreflight = false) => {
   return response;
 };
 
+// Whether `bytes` from `start` holds a complete chunked body. Walks chunk sizes like
+// dechunkBytes so "0\r\n\r\n" inside chunk data isn't taken as the terminator.
+function chunkedComplete(bytes: Uint8Array, start: number): boolean {
+  const CRLF = [0x0d, 0x0a];
+  let p = start;
+  while (p < bytes.length) {
+    const crlf = indexOfBytes(bytes, CRLF, p);
+    if (crlf < 0) return false; // size line not fully received yet
+    const sizeLine = new TextDecoder().decode(bytes.subarray(p, crlf)).split(";")[0]
+      .trim();
+    const size = parseInt(sizeLine, 16);
+    if (!Number.isFinite(size) || size < 0) return false; // malformed -> wait/EOF
+    if (size === 0) {
+      // Terminal chunk: need the CRLF ending the trailer section
+      return bytes.length >= crlf + 2 + 2;
+    }
+    const dataStart = crlf + 2;
+    if (dataStart + size + 2 > bytes.length) return false; // data + trailing CRLF not all here
+    p = dataStart + size + 2;
+  }
+  return false;
+}
+
+// Extract one chunk from `buf` at offset `p`, restartable as bytes arrive.
+// Returns "need" (incomplete), "data" (with the next offset) or "end".
+function extractChunk(
+  buf: Uint8Array,
+  p: number,
+):
+  | { kind: "data"; data: Uint8Array; next: number }
+  | { kind: "end" }
+  | { kind: "need" } {
+  const CRLF = [0x0d, 0x0a];
+  const crlf = indexOfBytes(buf, CRLF, p);
+  if (crlf < 0) return { kind: "need" }; // size line not fully received
+  const sizeLine = new TextDecoder().decode(buf.subarray(p, crlf)).split(";")[0]
+    .trim();
+  const size = parseInt(sizeLine, 16);
+  if (!Number.isFinite(size) || size < 0) return { kind: "end" }; // malformed -> stop
+  if (size === 0) {
+    // Terminal chunk: complete once the trailer-terminating CRLF is here
+    return buf.length >= crlf + 2 + 2 ? { kind: "end" } : { kind: "need" };
+  }
+  const dataStart = crlf + 2;
+  if (dataStart + size + 2 > buf.length) return { kind: "need" }; // data + CRLF
+  return {
+    kind: "data",
+    data: buf.subarray(dataStart, dataStart + size),
+    next: dataStart + size + 2,
+  };
+}
+
+// Body framing: Content-Length, chunked, or read until EOF
+type BodyFraming =
+  | { mode: "length"; length: number }
+  | { mode: "chunked" }
+  | { mode: "eof" };
+
+// Stream gate decision. `null` buffers the body; otherwise stream it, decoding `encoding`
+// (gzip/br/zstd) incrementally or nothing for identity.
+type StreamDecision = { encoding: string | null } | null;
+type StreamDecider = (
+  status: number,
+  headersList: [string, string][],
+  framing: BodyFraming,
+) => StreamDecision;
+
+// A ReadableStream that pulls framed body bytes off a live connection. On full drain the
+// connection goes back to the pool (or is closed); on cancel/abort/error it's always closed.
+function makeSocketBodyStream(
+  transport: Transport,
+  rid: string,
+  origin: string,
+  leftover: Uint8Array,
+  framing: BodyFraming,
+  signal: any,
+  poolable: boolean,
+  // Optional content-coding to decode incrementally. Undefined means identity.
+  decoder?: string,
+): ReadableStream<Uint8Array> {
+  let raw = leftover; // unconsumed bytes already read off the socket
+  let remaining = framing.mode === "length" ? framing.length : 0;
+  let chunkOffset = 0; // chunked parse cursor into `raw`
+  let finished = false;
+  let released = false;
+  let controllerRef: any = null;
+  let onSignalAbort: (() => void) | null = null;
+
+  // Streaming decoder handle, created lazily. It decodes each framed chunk before enqueueing.
+  let decoderId: number | null = null;
+  if (decoder) {
+    const id = (globalThis as any).__andromeda__.internal_decompress_stream_new(
+      decoder,
+    );
+    const n = Number(id);
+    // A non-positive handle (an "Error:" string) means decoder creation failed
+    if (Number.isInteger(n) && n > 0) {
+      decoderId = n;
+    } else {
+      throw new TypeError(`failed to create ${decoder} decoder: ${id}`);
+    }
+  }
+  // Free the decoder handle without flushing
+  const freeDecoder = () => {
+    if (decoderId === null) return;
+    const id = decoderId;
+    decoderId = null;
+    try {
+      (globalThis as any).__andromeda__.internal_decompress_stream_finish(id);
+    } catch (_e) { /* ignore */ }
+  };
+  // Push framed bytes through the decoder (if any) and enqueue the output. Throws on decode errors.
+  const emit = (controller: any, bytes: Uint8Array) => {
+    if (decoderId === null) {
+      controller.enqueue(bytes);
+      return;
+    }
+    const outHex = (globalThis as any).__andromeda__
+      .internal_decompress_stream_push(decoderId, bytesToHex(bytes));
+    if (typeof outHex !== "string" || outHex.startsWith("Error:")) {
+      throw new Error(`content decode failed: ${outHex}`);
+    }
+    if (outHex.length > 0) {
+      const out = hexToBytes(outHex);
+      if (out.length > 0) controller.enqueue(out);
+    }
+  };
+  // Clean end of body: flush the decoder and close
+  const closeWithFlush = (controller: any, clean: boolean) => {
+    finished = true;
+    if (decoderId !== null) {
+      const id = decoderId;
+      decoderId = null;
+      let tailHex: unknown;
+      try {
+        tailHex = (globalThis as any).__andromeda__
+          .internal_decompress_stream_finish(id);
+      } catch (_e) {
+        tailHex = null;
+      }
+      if (typeof tailHex === "string" && !tailHex.startsWith("Error:") &&
+        tailHex.length > 0) {
+        const tail = hexToBytes(tailHex);
+        if (tail.length > 0) {
+          try {
+            controller.enqueue(tail);
+          } catch (_e) { /* ignore */ }
+        }
+      }
+    }
+    controller.close();
+    release(clean);
+  };
+
+  // Release the connection once: to the pool on a clean drain, otherwise closed.
+  // Also detach the abort listener and free the decoder.
+  const release = (clean: boolean) => {
+    if (onSignalAbort && signal?.removeEventListener) {
+      try {
+        signal.removeEventListener("abort", onSignalAbort);
+      } catch (_e) { /* ignore */ }
+      onSignalAbort = null;
+    }
+    freeDecoder();
+    if (released) return;
+    released = true;
+    if (clean && poolable && (globalThis as any).__poolRelease?.(origin, rid)) {
+      return; // returned to the pool; leave the socket open
+    }
+    try {
+      transport.close(rid);
+    } catch (_e) { /* ignore */ }
+  };
+
+  // Abort can fire between pulls, so close the connection and error the stream right away
+  if (signal && !signal.aborted && signal.addEventListener) {
+    onSignalAbort = () => {
+      if (finished) return;
+      finished = true;
+      release(false);
+      try {
+        controllerRef?.error(signal.reason ?? new Error("aborted"));
+      } catch (_e) { /* ignore */ }
+    };
+    signal.addEventListener("abort", onSignalAbort, { once: true });
+  }
+
+  const readMore = async (): Promise<Uint8Array | null> => {
+    const chunk = await raceAbort(transport.read(rid, 4096), signal) as
+      | string
+      | symbol;
+    if (chunk === ABORTED_SENTINEL) return null; // aborted
+    if (!chunk || (chunk as string).length === 0) return new Uint8Array(0); // EOF
+    return hexToBytes(chunk as string);
+  };
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      // Keep the controller so abort can error the stream outside pull()
+      controllerRef = controller;
+    },
+    async pull(controller) {
+      if (finished) return;
+      if (signal?.aborted) {
+        finished = true;
+        release(false);
+        controller.error(signal.reason ?? new Error("aborted"));
+        return;
+      }
+      try {
+        if (framing.mode === "length") {
+          // Emit what's already buffered first
+          if (raw.length === 0 && remaining > 0) {
+            const more = await readMore();
+            if (more === null) {
+              finished = true;
+              release(false);
+              controller.error(signal?.reason ?? new Error("aborted"));
+              return;
+            }
+            if (more.length === 0) {
+              // EOF before Content-Length was satisfied: truncated body
+              finished = true;
+              release(false);
+              controller.error(new Error("Unexpected end of response body"));
+              return;
+            }
+            raw = more;
+          }
+          if (raw.length > 0) {
+            const take = Math.min(raw.length, remaining);
+            emit(controller, raw.subarray(0, take));
+            raw = raw.subarray(take);
+            remaining -= take;
+          }
+          if (remaining === 0) {
+            // Bytes past Content-Length belong to a next message, so don't pool
+            closeWithFlush(controller, raw.length === 0);
+          }
+          return;
+        }
+
+        if (framing.mode === "chunked") {
+          while (true) {
+            const ext = extractChunk(raw, chunkOffset);
+            if (ext.kind === "data") {
+              chunkOffset = ext.next;
+              emit(controller, new Uint8Array(ext.data));
+              return;
+            }
+            if (ext.kind === "end") {
+              closeWithFlush(controller, true);
+              return;
+            }
+            // Need more bytes to complete the current chunk
+            const more = await readMore();
+            if (more === null) {
+              finished = true;
+              release(false);
+              controller.error(signal?.reason ?? new Error("aborted"));
+              return;
+            }
+            if (more.length === 0) {
+              finished = true;
+              release(false);
+              controller.error(new Error("Unexpected end of chunked body"));
+              return;
+            }
+            // Compact consumed bytes so the buffer doesn't grow unbounded
+            if (chunkOffset > 0) {
+              raw = raw.subarray(chunkOffset);
+              chunkOffset = 0;
+            }
+            raw = concatBytes([raw, more]);
+          }
+        }
+
+        // eof mode: stream until the server closes the connection
+        if (raw.length > 0) {
+          const chunk = raw;
+          raw = new Uint8Array(0);
+          emit(controller, chunk);
+          return;
+        }
+        const more = await readMore();
+        if (more === null) {
+          finished = true;
+          release(false);
+          controller.error(signal?.reason ?? new Error("aborted"));
+          return;
+        }
+        if (more.length === 0) {
+          // Clean EOF ends the body, but an unframed connection can't be pooled
+          closeWithFlush(controller, false);
+          return;
+        }
+        emit(controller, more);
+      } catch (e) {
+        finished = true;
+        release(false);
+        controller.error(e);
+      }
+    },
+    cancel() {
+      // Reader gave up early, so unread body bytes remain. Close instead of pooling.
+      finished = true;
+      release(false);
+    },
+  });
+}
+
+// One transport interface over the plain-TCP and TLS ops. `connect` resolves to a rid string,
+// read returns a hex chunk ("" on EOF), write takes hex.
+interface Transport {
+  scheme: string;
+  connect: (host: string, port: string | number) => Promise<string>;
+  read: (rid: string, size: number) => Promise<string>;
+  write: (rid: string, hex: string) => Promise<unknown>;
+  close: (rid: string) => Promise<unknown> | unknown;
+}
+
+const tlsTransport: Transport = {
+  scheme: "https",
+  connect: async (host, port) =>
+    String(await __andromeda__.internal_tls_connect(host, port)),
+  read: (rid, size) => __andromeda__.internal_tls_read(rid, size),
+  write: (rid, hex) => __andromeda__.internal_tls_write_hex(rid, hex),
+  close: (rid) => __andromeda__.internal_tls_close(rid),
+};
+
+const tcpTransport: Transport = {
+  scheme: "http",
+  connect: async (host, port) => {
+    const raw = await __andromeda__.tcp_connect_async(host, String(port));
+    const result = JSON.parse(raw);
+    if (!result || result.success !== true) {
+      throw new Error(result?.error || `TCP connect failed: ${raw}`);
+    }
+    return String(result.resourceId);
+  },
+  read: (rid, size) => __andromeda__.tcp_read_async_hex(rid, String(size)),
+  write: (rid, hex) => __andromeda__.tcp_write_async_hex(rid, hex),
+  close: (rid) => __andromeda__.tcp_close(rid),
+};
+
+// Read one HTTP/1.1 response from `rid` up to its framed end, or until EOF when unframed
+async function readFramedMessage(
+  transport: Transport,
+  rid: string,
+  signal: any,
+  methodIsHead = false,
+  // Called once the head is parsed. Returning a decision stops after the head so the body can be streamed.
+  onHead?: StreamDecider,
+): Promise<
+  {
+    bytes: Uint8Array;
+    aborted: boolean;
+    readError: unknown;
+    framed: boolean;
+    complete: boolean;
+    // Set when onHead opted into streaming; the body hasn't been read yet
+    stream?: {
+      status: number;
+      statusText: string;
+      headersList: [string, string][];
+      framing: BodyFraming;
+      leftover: Uint8Array;
+      // Content-coding to decode incrementally (undefined = identity)
+      decoder?: string;
+    };
+  }
+> {
+  const CRLFCRLF = [0x0d, 0x0a, 0x0d, 0x0a];
+  let hex = "";
+  let bytes = new Uint8Array(0);
+  let headEnd = -1;
+  let contentLength = -1;
+  let chunked = false;
+  let noBody = false;
+  let framed = false;
+  let complete = false;
+  let aborted = false;
+  let readError: unknown = null;
+  const maxRetries = 100_000;
+  let retries = 0;
+
+  while (retries < maxRetries) {
+    if (signal?.aborted) {
+      aborted = true;
+      break;
+    }
+    let chunk: string | symbol;
+    try {
+      chunk = await raceAbort(transport.read(rid, 4096), signal) as
+        | string
+        | symbol;
+    } catch (e) {
+      readError = e;
+      break;
+    }
+    if (chunk === ABORTED_SENTINEL) {
+      aborted = true;
+      break;
+    }
+    if (!chunk || (chunk as string).length === 0) break; // EOF
+    hex += chunk as string;
+    bytes = hexToBytes(hex);
+
+    if (headEnd < 0) {
+      headEnd = indexOfBytes(bytes, CRLFCRLF);
+      if (headEnd >= 0) {
+        const headText = new TextDecoder().decode(bytes.subarray(0, headEnd));
+        const clMatch = headText.match(/(^|\r\n)content-length:\s*(\d+)/i);
+        if (clMatch) {
+          const n = parseInt(clMatch[2], 10);
+          if (Number.isFinite(n) && n >= 0) contentLength = n;
+        }
+        if (/(^|\r\n)transfer-encoding:[^\r\n]*chunked/i.test(headText)) {
+          chunked = true;
+        }
+        // RFC 9112: HEAD and 1xx/204/304 responses have no body regardless of Content-Length.
+        // Without this a keep-alive connection would wait for EOF and hang.
+        const statusMatch = headText.match(/^HTTP\/\d\.\d\s+(\d{3})/);
+        const statusCode = statusMatch ? parseInt(statusMatch[1], 10) : 0;
+        if (
+          methodIsHead || statusCode === 204 || statusCode === 304 ||
+          (statusCode >= 100 && statusCode < 200)
+        ) {
+          noBody = true;
+        }
+        framed = noBody || contentLength >= 0 || chunked;
+
+        // Offer bodied responses to the caller for streaming
+        if (onHead && !noBody) {
+          const framing: BodyFraming = contentLength >= 0
+            ? { mode: "length", length: contentLength }
+            : chunked
+            ? { mode: "chunked" }
+            : { mode: "eof" };
+          const parsedHead = parseHttp1Response(bytes.subarray(0, headEnd + 4));
+          const decision = parsedHead
+            ? onHead(parsedHead.status, parsedHead.responseHeaders, framing)
+            : null;
+          if (parsedHead && decision) {
+            // parseHttp1Response set Content-Length to 0 for the empty head-only body.
+            // Drop it for a streamed chunked body.
+            const dropCL = framing.mode === "chunked" || decision.encoding != null;
+            let streamHeaders = parsedHead.responseHeaders;
+            if (dropCL || decision.encoding != null) {
+              streamHeaders = streamHeaders.filter(([n]) => {
+                const ln = n.toLowerCase();
+                if (ln === "content-length" && dropCL) return false;
+                // Decoding, so drop Content-Encoding (decoded length is unknown)
+                if (ln === "content-encoding" && decision.encoding != null) {
+                  return false;
+                }
+                return true;
+              });
+            }
+            return {
+              bytes,
+              aborted: false,
+              readError: null,
+              framed,
+              complete: false,
+              stream: {
+                status: parsedHead.status,
+                statusText: parsedHead.statusText,
+                headersList: streamHeaders,
+                framing,
+                leftover: bytes.subarray(headEnd + 4),
+                decoder: decision.encoding ?? undefined,
+              },
+            };
+          }
+        }
+      }
+    }
+
+    if (headEnd >= 0) {
+      if (noBody) {
+        complete = true;
+        break;
+      }
+      const bodyStart = headEnd + 4;
+      if (contentLength >= 0) {
+        if (bytes.length - bodyStart >= contentLength) {
+          complete = true;
+          break;
+        }
+      } else if (chunked) {
+        if (chunkedComplete(bytes, bodyStart)) {
+          complete = true;
+          break;
+        }
+      }
+      // Unframed: read until EOF
+    }
+    retries++;
+  }
+
+  return { bytes, aborted, readError, framed, complete };
+}
+
+// One HTTP/1.1 chunked frame: <hex length>\r\n<data>\r\n
+function chunkFrame(data: Uint8Array): Uint8Array {
+  const header = new TextEncoder().encode(`${data.length.toString(16)}\r\n`);
+  const out = new Uint8Array(header.length + data.length + 2);
+  out.set(header, 0);
+  out.set(data, header.length);
+  out[out.length - 2] = 0x0d;
+  out[out.length - 1] = 0x0a;
+  return out;
+}
+
+// Terminal chunk of a chunked body
+const CHUNKED_TERMINATOR = new Uint8Array([0x30, 0x0d, 0x0a, 0x0d, 0x0a]);
+
+// Returned by buildResponseFromRead when a reused keep-alive connection was dead
+const RETRY_FRESH = Symbol("retry-fresh");
+
+// Turn a completed framed read into a transport result (aborted/error, streaming body, or
+// buffered response). Returns RETRY_FRESH when a reused connection must be abandoned.
+async function buildResponseFromRead(
+  transport: Transport,
+  rid: string,
+  origin: string,
+  poolable: boolean,
+  reused: boolean,
+  attempt: number,
+  result: any,
+  signal: any,
+): Promise<
+  { parsed?: any; aborted?: boolean; error?: unknown } | typeof RETRY_FRESH
+> {
+  if (result.aborted) {
+    try {
+      await transport.close(rid);
+    } catch (_e) { /* ignore */ }
+    return { aborted: true };
+  }
+  if (result.readError !== null) {
+    try {
+      await transport.close(rid);
+    } catch (_e) { /* ignore */ }
+    if (reused && attempt === 1) return RETRY_FRESH;
+    return { error: result.readError };
+  }
+  // A reused connection that returned nothing was closed by the server
+  if (reused && result.bytes.length === 0 && attempt === 1) {
+    try {
+      await transport.close(rid);
+    } catch (_e) { /* ignore */ }
+    return RETRY_FRESH;
+  }
+
+  // Streaming: the body stream takes over the connection and pools or closes it on drain
+  if (result.stream) {
+    const s = result.stream;
+    const connValue = (s.headersList.find((
+      [n]: [string, string],
+    ) => n.toLowerCase() === "connection")?.[1] || "").toLowerCase();
+    // eof-framed bodies can't be pooled
+    const streamPoolable = poolable && s.framing.mode !== "eof" &&
+      connValue !== "close";
+    const responseBody = makeSocketBodyStream(
+      transport,
+      rid,
+      origin,
+      s.leftover,
+      s.framing,
+      signal,
+      streamPoolable,
+      s.decoder,
+    );
+    return {
+      parsed: {
+        status: s.status,
+        statusText: s.statusText,
+        responseHeaders: s.headersList,
+        responseBody,
+        streaming: true,
+      },
+    };
+  }
+
+  const parsed = parseHttp1Response(result.bytes);
+  if (!parsed) {
+    try {
+      await transport.close(rid);
+    } catch (_e) { /* ignore */ }
+    if (reused && attempt === 1) return RETRY_FRESH;
+    return {
+      error: new Error("Invalid or empty HTTP response (no status line)"),
+    };
+  }
+
+  // Keep alive only if poolable, fully framed and the server didn't ask to close
+  const connValue = (parsed.responseHeaders.find((
+    [n]: [string, string],
+  ) => n.toLowerCase() === "connection")?.[1] || "").toLowerCase();
+  const canPool = poolable && result.framed && result.complete &&
+    connValue !== "close";
+  if (canPool && (globalThis as any).__poolRelease?.(origin, rid)) {
+    // Returned to the pool, leave the socket open
+  } else {
+    try {
+      await transport.close(rid);
+    } catch (_e) { /* ignore */ }
+  }
+  return { parsed };
+}
+
+// Stream a request body as HTTP/1.1 chunked frames, then read the response.
+// Never pooled or retried, since the stream can't be re-read.
+async function httpStreamingUploadFetch(
+  transport: Transport,
+  host: string,
+  port: string | number,
+  request: any,
+  headers: [string, string][] | undefined,
+  uploadStream: ReadableStream<Uint8Array>,
+  signal: any,
+  streamDecider?: StreamDecider,
+): Promise<
+  { parsed?: any; aborted?: boolean; error?: unknown }
+> {
+  const origin = `${transport.scheme}://${host}:${port}`;
+  const method = (request.method || "GET").toUpperCase();
+  let rid: string;
+  try {
+    rid = await transport.connect(host, port);
+  } catch (e) {
+    return { error: e };
+  }
+
+  const closeRid = async () => {
+    try {
+      await transport.close(rid);
+    } catch (_e) { /* ignore */ }
+  };
+
+  try {
+    // Chunked head, then one frame per chunk
+    const headBytes = serializeHttp1Request(
+      request,
+      host,
+      headers,
+      null,
+      "close",
+      true,
+    );
+    await transport.write(rid, bytesToHex(headBytes));
+
+    const reader = uploadStream.getReader();
+    try {
+      while (true) {
+        const next = await raceAbort(reader.read(), signal) as
+          | ReadableStreamReadResult<Uint8Array>
+          | symbol;
+        if (next === ABORTED_SENTINEL) {
+          try {
+            await reader.cancel();
+          } catch (_e) { /* ignore */ }
+          await closeRid();
+          return { aborted: true };
+        }
+        const { done, value } = next as ReadableStreamReadResult<Uint8Array>;
+        if (done) break;
+        if (value && value.length > 0) {
+          await transport.write(rid, bytesToHex(chunkFrame(value)));
+        }
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch (_e) { /* ignore */ }
+    }
+    await transport.write(rid, bytesToHex(CHUNKED_TERMINATOR));
+
+    const result = await readFramedMessage(
+      transport,
+      rid,
+      signal,
+      method === "HEAD",
+      streamDecider,
+    );
+    const built = await buildResponseFromRead(
+      transport,
+      rid,
+      origin,
+      false, // never pooled
+      false, // never reused
+      1,
+      result,
+      signal,
+    );
+    if (built === RETRY_FRESH) {
+      // Unreachable for a non-reused connection
+      await closeRid();
+      return { error: new Error("streaming upload: unexpected retry") };
+    }
+    return built;
+  } catch (e) {
+    await closeRid();
+    return { error: e };
+  }
+}
+
+// One HTTP/1.1 request over `transport`, reusing a pooled keep-alive connection when possible.
+// Returns { parsed }, { aborted: true } or { error }.
+async function httpTransportFetch(
+  transport: Transport,
+  host: string,
+  port: string | number,
+  request: any,
+  headers: [string, string][] | undefined,
+  body: Uint8Array | null,
+  signal: any,
+  // When it opts in for the parsed head, the body is streamed (parsed.responseBody is a ReadableStream)
+  streamDecider?: StreamDecider,
+  // When set, the request body is sent as chunked frames from this stream
+  uploadStream?: ReadableStream<Uint8Array> | null,
+  // Optional absolute-form request target when forwarding plain HTTP through a proxy.
+  requestTarget?: string,
+): Promise<
+  { parsed?: any; aborted?: boolean; error?: unknown }
+> {
+  const origin = `${transport.scheme}://${host}:${port}`;
+  const method = (request.method || "GET").toUpperCase();
+
+  // Streaming upload: never pooled or retried
+  if (uploadStream) {
+    return httpStreamingUploadFetch(
+      transport,
+      host,
+      port,
+      request,
+      headers,
+      uploadStream,
+      signal,
+      streamDecider,
+    );
+  }
+
+  // Only bodiless direct GETs are pooled, since they are safe to retry on a dead reused connection.
+  const poolable = !requestTarget && method === "GET" && (!body || body.length === 0);
+  const reqBytes = serializeHttp1Request(
+    request,
+    host,
+    headers,
+    body,
+    poolable ? "keep-alive" : "close",
+    false,
+    requestTarget,
+  );
+  const reqHex = bytesToHex(reqBytes);
+
+  // At most two attempts: a dead reused connection is retried once fresh
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    let rid: string | null = null;
+    let reused = false;
+    if (poolable) {
+      const pooled = (globalThis as any).__poolAcquire?.(origin);
+      if (pooled) {
+        rid = pooled;
+        reused = true;
+      }
+    }
+    if (rid === null) {
+      try {
+        rid = await transport.connect(host, port);
+      } catch (e) {
+        return { error: e };
+      }
+    }
+
+    let result;
+    try {
+      await transport.write(rid, reqHex);
+      // The decider is consulted inside readFramedMessage once framing is known
+      result = await readFramedMessage(
+        transport,
+        rid,
+        signal,
+        method === "HEAD",
+        streamDecider,
+      );
+    } catch (e) {
+      try {
+        await transport.close(rid);
+      } catch (_e) { /* ignore */ }
+      if (reused && attempt === 1) continue; // dead reused conn -> retry fresh
+      return { error: e };
+    }
+
+    const built = await buildResponseFromRead(
+      transport,
+      rid,
+      origin,
+      poolable,
+      reused,
+      attempt,
+      result,
+      signal,
+    );
+    if (built === RETRY_FRESH) continue; // reused conn was dead -> retry fresh
+    return built;
+  }
+  return { error: new Error("HTTP request failed after reconnect") };
+}
+
 /**
  * 4.6. HTTP-network fetch
  * @see SPEC https://fetch.spec.whatwg.org/#http-redirect-fetch
@@ -1238,6 +2425,8 @@ const httpNetworkFetch = async (
   fetchParams: any,
   includeCredentials = false,
   forceNewConnection = false,
+  // Optional gate to stream the response body instead of buffering it
+  streamDecider?: StreamDecider,
 ) => {
   const request = fetchParams.request;
 
@@ -1313,210 +2502,221 @@ const httpNetworkFetch = async (
       return networkError();
     }
 
+    // A streaming upload body is written as chunked frames by the transport.
+    // Other bodies are read to bytes and sent with a Content-Length.
+    let requestBodyBytes: Uint8Array | null = null;
+    let uploadStream: ReadableStream<Uint8Array> | null = null;
+    if (request.streamingUpload && request.bodyInner) {
+      uploadStream = request.bodyInner.stream as ReadableStream<Uint8Array>;
+    } else if (request.bodyInner?._cachedBytes instanceof Uint8Array) {
+      requestBodyBytes = request.bodyInner._cachedBytes;
+    } else if (
+      request.bodyInner && typeof request.bodyInner.consume === "function"
+    ) {
+      try {
+        requestBodyBytes = await request.bodyInner.consume();
+        // Cache buffered bytes on bodyInner so 307 and 308 redirects can replay them.
+        request.bodyInner._cachedBytes = requestBodyBytes;
+      } catch (e) {
+        return networkError({ cause: e });
+      }
+    } else if (request.body instanceof Uint8Array) {
+      requestBodyBytes = request.body;
+    } else if (typeof request.body === "string") {
+      requestBodyBytes = new TextEncoder().encode(request.body);
+    }
+
     let status = 200;
     let statusText = "OK";
-    let responseBody: Uint8Array | null = null;
+    let responseBody: Uint8Array | ReadableStream<Uint8Array> | null = null;
     let responseHeaders: [string, string][] = [];
+    // responseBody is a live socket-backed ReadableStream, not a Uint8Array
+    let streaming = false;
 
-    // Use TLS for HTTPS connections
-    if (request.currentURL.protocol === "https:") {
+    // Resolve HTTP_PROXY, HTTPS_PROXY, and NO_PROXY environment variables.
+    const getEnvCaseInsensitive = (name: string): string | null => {
       try {
-        const host = request.currentURL.hostname;
-        const port = request.currentURL.port || 443;
-
-        // Connect with TLS
-        const rid = await __andromeda__.internal_tls_connect(host, port);
-
-        // Format HTTP request
-        const method = request.method || "GET";
-        const path = request.currentURL.pathname + request.currentURL.search;
-
-        // Build HTTP request string
-        let httpRequest = `${method} ${path} HTTP/1.1\r\n`;
-        httpRequest += `Host: ${host}\r\n`;
-
-        // Track user-supplied header names so defaults below only fill gaps.
-        const userHeaderNames = new Set<string>();
-        if (headers && Array.isArray(headers)) {
-          for (const [name, value] of headers) {
-            userHeaderNames.add(name.toLowerCase());
-            httpRequest += `${name}: ${value}\r\n`;
-          }
-        }
-
-        // Defaults only fire when the caller did not supply them, and also
-        // land on request.headersList so a redirect carries them through.
-        if (!userHeaderNames.has("accept")) {
-          httpRequest += `Accept: */*\r\n`;
-          if (Array.isArray(request.headersList)) {
-            request.headersList.push(["Accept", "*/*"]);
-          }
-        }
-        if (!userHeaderNames.has("user-agent")) {
-          httpRequest += `User-Agent: Andromeda/0.1\r\n`;
-          if (Array.isArray(request.headersList)) {
-            request.headersList.push(["User-Agent", "Andromeda/0.1"]);
-          }
-        }
-
-        // Add body if present
-        let bodyData = "";
-        if (request.body) {
-          if (request.body instanceof Uint8Array) {
-            bodyData = new TextDecoder().decode(request.body);
-          } else if (typeof request.body === "string") {
-            bodyData = request.body;
-          }
-
-          if (!hasRequestHeader(request, "Content-Length")) {
-            httpRequest += `Content-Length: ${bodyData.length}\r\n`;
-          }
-        }
-
-        httpRequest += `Connection: close\r\n`;
-        httpRequest += `\r\n`;
-        httpRequest += bodyData;
-
-        // Send request
-        await __andromeda__.internal_tls_write(rid, httpRequest);
-
-        // Read response. The 10_000 chunk cap (~40 MB at 4096 B/chunk)
-        // bounds runaway streams; the loop exits earlier on EOF.
-        let responseHex = "";
-        const maxRetries = 10_000;
-        let retries = 0;
-        let readError: unknown = null;
-
-        while (retries < maxRetries) {
-          try {
-            const chunk = await __andromeda__.internal_tls_read(rid, 4096);
-            if (!chunk || chunk.length === 0) break;
-            responseHex += chunk;
-          } catch (e) {
-            readError = e;
-            break;
-          }
-          retries++;
-        }
-
-        await __andromeda__.internal_tls_close(rid);
-
-        if (readError !== null) {
-          return networkError({ cause: readError });
-        }
-
-        // Convert hex to bytes
-        // Parse response
-        const responseText = hexToUtf8(responseHex);
-        const [headerPart, ...bodyParts] = responseText.split("\r\n\r\n");
-        const bodyText = bodyParts.join("\r\n\r\n");
-
-        // Parse status line
-        const lines = headerPart.split("\r\n");
-        const statusLine = lines[0];
-        const statusMatch = statusLine.match(/HTTP\/\d\.\d (\d+) (.+)/);
-
-        if (statusMatch) {
-          status = parseInt(statusMatch[1]);
-          statusText = statusMatch[2];
-        } else {
-          // Invalid HTTP data must not become a successful response.
-          return networkError({
-            cause: new Error(
-              "Invalid or empty HTTP response (no status line)",
-            ),
-          });
-        }
-
-        // Parse headers
-        let isChunked = false;
-        for (let i = 1; i < lines.length; i++) {
-          const line = lines[i];
-          const colonIndex = line.indexOf(":");
-          if (colonIndex > 0) {
-            const name = line.substring(0, colonIndex).trim();
-            const value = line.substring(colonIndex + 1).trim();
-            responseHeaders.push([name, value]);
-            if (
-              name.toLowerCase() === "transfer-encoding" &&
-              value.toLowerCase().split(",").map((s) => s.trim()).includes(
-                "chunked",
-              )
-            ) {
-              isChunked = true;
-            }
-          }
-        }
-
-        // Strip HTTP/1.1 chunked framing from the body.
-        let decodedBody = bodyText;
-        if (isChunked && bodyText) {
-          decodedBody = "";
-          let p = 0;
-          while (p < bodyText.length) {
-            const crlf = bodyText.indexOf("\r\n", p);
-            if (crlf < 0) break;
-            const sizeHex = bodyText.slice(p, crlf).split(";")[0].trim();
-            if (sizeHex === "") {
-              p = crlf + 2;
-              continue;
-            }
-            const size = parseInt(sizeHex, 16);
-            if (!Number.isFinite(size) || size < 0) break;
-            if (size === 0) break; // last-chunk (trailers ignored)
-            const dataStart = crlf + 2;
-            decodedBody += bodyText.slice(dataStart, dataStart + size);
-            p = dataStart + size + 2; // skip data + trailing CRLF
-          }
-        }
-
-        // Set response body
-        if (decodedBody) {
-          responseBody = new TextEncoder().encode(decodedBody);
-        }
-
-        // Drop the chunked token from Transfer-Encoding (other codings like
-        // gzip stay; if it was the only token, drop the header entirely).
-        // Then set Content-Length to the decoded byte length.
-        if (isChunked) {
-          const decodedLen = responseBody ? responseBody.length : 0;
-          const rewritten: [string, string][] = [];
-          for (const [name, value] of responseHeaders) {
-            if (name.toLowerCase() !== "transfer-encoding") {
-              rewritten.push([name, value]);
-              continue;
-            }
-            const remaining = value
-              .split(",")
-              .map((s) => s.trim())
-              .filter((s) => s.toLowerCase() !== "chunked");
-            if (remaining.length > 0) {
-              rewritten.push([name, remaining.join(", ")]);
-            }
-          }
-          responseHeaders = rewritten;
-          const clIndex = responseHeaders.findIndex(([name]) =>
-            name.toLowerCase() === "content-length"
-          );
-          if (clIndex >= 0) {
-            responseHeaders[clIndex] = ["Content-Length", String(decodedLen)];
-          } else {
-            responseHeaders.push(["Content-Length", String(decodedLen)]);
-          }
-        }
-      } catch (error) {
-        return networkError({ cause: error });
+        const getter = (globalThis as any).Andromeda?.env?.get;
+        if (typeof getter !== "function") return null;
+        return getter(name) ?? getter(name.toLowerCase()) ?? null;
+      } catch {
+        return null;
       }
-    } else {
-      // For HTTP (non-TLS), return a simple mock response for now
-      responseBody = new TextEncoder().encode(
-        '{"message": "HTTP not implemented yet"}',
+    };
+
+    const matchesNoProxy = (hostname: string, portNum: string | number): boolean => {
+      const raw = getEnvCaseInsensitive("NO_PROXY");
+      if (!raw) return false;
+      const lowerHost = hostname.toLowerCase();
+      const hostPort = `${lowerHost}:${portNum}`;
+      for (const entry of raw.split(",")) {
+        const rule = entry.trim().toLowerCase();
+        if (!rule) continue;
+        if (rule === "*") return true;
+        if (rule === lowerHost || rule === hostPort) return true;
+        const normalized = rule.startsWith(".") ? rule : `.${rule}`;
+        if (lowerHost.endsWith(normalized)) return true;
+      }
+      return false;
+    };
+
+    const resolveProxyUrl = (protocol: string, hostname: string, portNum: string | number): URL | null => {
+      if (matchesNoProxy(hostname, portNum)) return null;
+      const proxyStr = protocol === "https:" ?
+        getEnvCaseInsensitive("HTTPS_PROXY") :
+        getEnvCaseInsensitive("HTTP_PROXY");
+      if (!proxyStr) return null;
+      try {
+        return new URL(proxyStr);
+      } catch {
+        return null;
+      }
+    };
+
+    // Plain TCP, TLS, or proxied connection via httpTransportFetch.
+    {
+      const isHttps = request.currentURL.protocol === "https:";
+      const targetHost = request.currentURL.hostname;
+      const targetPort = request.currentURL.port || (isHttps ? 443 : 80);
+      const signal: any = (request as any).signal || null;
+      const proxyUrl = resolveProxyUrl(request.currentURL.protocol, targetHost, targetPort);
+
+      let transport: Transport = isHttps ? tlsTransport : tcpTransport;
+      let connectHost = targetHost;
+      let connectPort: string | number = targetPort;
+      let effectiveHeaders = headers;
+      let requestTarget: string | undefined;
+
+      if (proxyUrl) {
+        const proxyHost = proxyUrl.hostname;
+        const proxyPort = proxyUrl.port || (proxyUrl.protocol === "https:" ? 443 : 80);
+        const proxyAuth = proxyUrl.username || proxyUrl.password ?
+          `Basic ${btoa(`${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password)}`)}` :
+          null;
+
+        if (!isHttps) {
+          // Plain HTTP over an HTTP proxy uses absolute-form request targets.
+          transport = tcpTransport;
+          connectHost = proxyHost;
+          connectPort = proxyPort;
+          requestTarget = request.currentURL.href;
+          if (proxyAuth) {
+            effectiveHeaders = [...(headers || []), ["Proxy-Authorization", proxyAuth]];
+          }
+        } else {
+          // HTTPS over an HTTP proxy tunnels via CONNECT then upgrades to TLS via startTls.
+          const tunnelConns = new Map<string, Andromeda.Conn>();
+          let nextTunnelId = 1;
+          transport = {
+            scheme: "https",
+            async connect(): Promise<string> {
+              const rawConn = await Andromeda.connect({
+                hostname: proxyHost,
+                port: Number(proxyPort),
+              });
+              const authority = `${targetHost}:${targetPort}`;
+              let connectReq = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n`;
+              if (proxyAuth) connectReq += `Proxy-Authorization: ${proxyAuth}\r\n`;
+              connectReq += "\r\n";
+              await rawConn.write(new TextEncoder().encode(connectReq));
+
+              let headBuf = new Uint8Array(0);
+              const scratch = new Uint8Array(4096);
+              let headEnd = -1;
+              while (headEnd < 0) {
+                const n = await rawConn.read(scratch);
+                if (n === null) {
+                  rawConn.close();
+                  throw new Error("Proxy closed connection during CONNECT");
+                }
+                const next = new Uint8Array(headBuf.length + n);
+                next.set(headBuf, 0);
+                next.set(scratch.subarray(0, n), headBuf.length);
+                headBuf = next;
+                for (let i = 0; i <= headBuf.length - 4; i++) {
+                  if (headBuf[i] === 13 && headBuf[i + 1] === 10 && headBuf[i + 2] === 13 && headBuf[i + 3] === 10) {
+                    headEnd = i;
+                    break;
+                  }
+                }
+              }
+              const statusLine = new TextDecoder().decode(headBuf.subarray(0, headEnd)).split("\r\n")[0] || "";
+              const statusCode = Number(statusLine.split(" ")[1]);
+              if (statusCode < 200 || statusCode >= 300) {
+                rawConn.close();
+                throw new Error(`Proxy CONNECT failed with HTTP ${statusCode}`);
+              }
+              const tlsConn = await Andromeda.startTls(rawConn, { hostname: targetHost });
+              const tid = `proxy-${nextTunnelId++}`;
+              tunnelConns.set(tid, tlsConn);
+              return tid;
+            },
+            async write(rid: string, hex: string): Promise<void> {
+              const c = tunnelConns.get(rid);
+              if (!c) throw new Error("Closed proxy tunnel");
+              await c.write(hexToBytes(hex));
+            },
+            async read(rid: string): Promise<string> {
+              const c = tunnelConns.get(rid);
+              if (!c) return "";
+              const buf = new Uint8Array(32768);
+              const n = await c.read(buf);
+              if (n === null || n === 0) return "";
+              return bytesToHex(buf.subarray(0, n));
+            },
+            async close(rid: string): Promise<void> {
+              const c = tunnelConns.get(rid);
+              tunnelConns.delete(rid);
+              try {
+                c?.close();
+              } catch {
+                // Ignore close errors.
+              }
+            },
+          };
+          connectHost = targetHost;
+          connectPort = targetPort;
+        }
+      }
+
+      const result = await httpTransportFetch(
+        transport,
+        connectHost,
+        connectPort,
+        request,
+        effectiveHeaders,
+        requestBodyBytes,
+        signal,
+        streamDecider,
+        uploadStream,
+        requestTarget,
       );
-      responseHeaders = [
-        ["Content-Type", "application/json"],
-        ["Content-Length", String(responseBody.length)],
-        ["Date", new Date().toUTCString()],
-      ];
+
+      if (result.aborted) {
+        return networkError({ cause: signal?.reason });
+      }
+      if (result.error !== undefined) {
+        return networkError({ cause: result.error });
+      }
+      // Without error/abort, parsed is always set
+      const parsed = result.parsed;
+      status = parsed.status;
+      statusText = parsed.statusText;
+      responseHeaders = parsed.responseHeaders;
+      responseBody = parsed.responseBody;
+      streaming = parsed.streaming === true;
+    }
+
+    // Decode Content-Encoding. Streamed bodies are already decoded and pass through.
+    if (!streaming) {
+      const decoded = applyContentEncodings(responseHeaders, responseBody);
+      if (decoded === null) {
+        return networkError({
+          cause: new Error("Failed to decode Content-Encoding"),
+        });
+      }
+      responseHeaders = decoded.headers;
+      responseBody = decoded.body;
     }
 
     // Handle interim responses (100-199 range)
@@ -1647,12 +2847,23 @@ const httpNetworkFetch = async (
     // Response body is already set from earlier processing
   }
 
-  if (includeCredentials && response) {
-    // TODO Process Set-Cookie headers.
-    const setCookieHeaders = response.headersList.filter(
-      ([name]: [string, string]) => name.toLowerCase() === "set-cookie",
-    );
-    // Store cookies (simplified)
+  // 15. If includeCredentials is true, store Set-Cookie headers in the cookie jar
+  // against the request URL.
+  if (includeCredentials && response && Array.isArray(response.headersList)) {
+    const handleSetCookie = (globalThis as any).__handleSetCookie;
+    const reqUrl = request.currentURL?.href ||
+      (request.currentURL ? String(request.currentURL) : null);
+    if (typeof handleSetCookie === "function" && reqUrl) {
+      for (const [name, value] of response.headersList) {
+        if (name.toLowerCase() === "set-cookie") {
+          try {
+            handleSetCookie(value, reqUrl);
+          } catch (_e) {
+            // A malformed Set-Cookie must never break the fetch
+          }
+        }
+      }
+    }
   }
 
   if (response) {
@@ -1802,6 +3013,9 @@ const httpRedirectFetch = async (fetchParams: any, response: any) => {
   ) {
     request.method = "GET";
     request.body = null;
+    // Also clear captured body buffers so the POST body is not re-sent on the redirected GET.
+    request.bodyInner = null;
+    request._cachedBodyBytes = null;
 
     const requestBodyHeaders = [
       "content-encoding",
@@ -1814,7 +3028,9 @@ const httpRedirectFetch = async (fetchParams: any, response: any) => {
       for (const header of requestBodyHeaders) {
         request.headers.delete(header);
       }
-    } else if (request.headersList && Array.isArray(request.headersList)) {
+    }
+    // Update headersList too, since that's what goes on the wire
+    if (Array.isArray(request.headersList)) {
       request.headersList = request.headersList.filter(
         ([name]: [string, string]) =>
           !requestBodyHeaders.includes(name.toLowerCase()),
@@ -1829,7 +3045,9 @@ const httpRedirectFetch = async (fetchParams: any, response: any) => {
       for (const header of corsNonWildcardHeaders) {
         request.headers.delete(header);
       }
-    } else if (request.headersList && Array.isArray(request.headersList)) {
+    }
+    // Update headersList too (it's what goes on the wire)
+    if (Array.isArray(request.headersList)) {
       request.headersList = request.headersList.filter(
         ([name]: [string, string]) =>
           !corsNonWildcardHeaders.includes(name.toLowerCase()),
@@ -1905,6 +3123,28 @@ const httpRedirectFetch = async (fetchParams: any, response: any) => {
   return redirectedResponse;
 };
 
+// Build an internal response from a cache entry, copying headers and body so the cache isn't mutated
+const responseFromCachedEntry = (
+  cached: any,
+  currentURL: any,
+  cacheState: string,
+) => ({
+  type: "basic",
+  status: cached.status,
+  statusText: cached.statusText,
+  headersList: (cached.headersList || []).map((
+    p: [string, string],
+  ) => [p[0], p[1]] as [string, string]),
+  body: cached.body instanceof Uint8Array ? new Uint8Array(cached.body) : null,
+  urlList: [currentURL],
+  ok: cached.status >= 200 && cached.status < 300,
+  redirected: false,
+  rangeRequestedFlag: false,
+  aborted: false,
+  timingAllowPassedFlag: true,
+  cacheState,
+});
+
 /**
  * @see https://fetch.spec.whatwg.org/#http-network-or-cache-fetch
  * @description To HTTP-network-or-cache fetch, given a fetch params fetchParams, an optional boolean isAuthenticationFetch (default false), and an optional boolean isNewConnectionFetch (default false), run these steps
@@ -1956,9 +3196,14 @@ const httpNetworkOrCacheFetch = async (
     httpFetchParams.request = httpRequest;
   }
 
+  //  3. Let includeCredentials be true if one of
+  //     - request's credentials mode is "include"
+  //     - request's credentials mode is "same-origin" and request's response tainting is "basic"
+  //     is true; otherwise false.
+  // There's no real origin here (request.origin is "client"), so the basic-tainting check
+  // would suppress all credentials. Only "omit" suppresses them.
   let includeCredentials = httpRequest.credentialsMode === "include" ||
-    (httpRequest.credentialsMode === "same-origin" &&
-      httpRequest.responseTainting === "basic");
+    httpRequest.credentialsMode === "same-origin";
 
   // TODO Implement Cross-Origin-Embedder-Policy check
 
@@ -1997,45 +3242,19 @@ const httpNetworkOrCacheFetch = async (
     setRequestHeader(httpRequest, "Referer", referrerValue);
   }
 
-  if (
-    httpRequest.mode === "cors" ||
-    (httpRequest.method !== "GET" && httpRequest.method !== "HEAD")
-  ) {
-    if (!hasRequestHeader(httpRequest, "Origin")) {
-      const origin = httpRequest.origin || "null";
-      setRequestHeader(httpRequest, "Origin", origin);
-    }
-  }
-
-  if (!hasRequestHeader(httpRequest, "Sec-Fetch-Site")) {
-    const requestOrigin = httpRequest.origin;
-    const targetOrigin =
-      new URL(httpRequest.currentURL.href || httpRequest.currentURL).origin;
-    let site = "same-origin";
-    if (requestOrigin !== targetOrigin) {
-      site = "cross-site"; // TODO Check for same-site requests.
-    }
-    setRequestHeader(httpRequest, "Sec-Fetch-Site", site);
-  }
-
-  if (!hasRequestHeader(httpRequest, "Sec-Fetch-Mode")) {
-    setRequestHeader(httpRequest, "Sec-Fetch-Mode", httpRequest.mode || "cors");
-  }
-
-  if (!hasRequestHeader(httpRequest, "Sec-Fetch-Dest")) {
-    setRequestHeader(
-      httpRequest,
-      "Sec-Fetch-Dest",
-      httpRequest.destination || "empty",
-    );
-  }
+  // No Origin or Sec-Fetch-* headers. A server runtime has no origin to report (the
+  // WinterTC deviation), and Fetch Metadata headers claiming a cross-site CORS request
+  // get rejected by servers with isolation policies, Google's push service among them.
 
   if (httpRequest.initiator === "prefetch") {
     setRequestHeader(httpRequest, "Sec-Purpose", "prefetch");
   }
 
   if (!hasRequestHeader(httpRequest, "User-Agent")) {
-    setRequestHeader(httpRequest, "User-Agent", "Andromeda/1.0");
+    const runtimeVersion = typeof (__andromeda__ as any).internal_get_version === "function" ?
+      (__andromeda__ as any).internal_get_version() :
+      "0.0.0";
+    setRequestHeader(httpRequest, "User-Agent", `Andromeda/${runtimeVersion}`);
   }
 
   if (
@@ -2079,7 +3298,8 @@ const httpNetworkOrCacheFetch = async (
   // TODO Implement additional HTTP headers (Accept-Encoding, Connection, DNT, Host)
 
   if (includeCredentials) {
-    const generateCookieHeader = (globalThis as any).generateCookieHeader;
+    //  1. Append a request `Cookie` header for httpRequest from the cookie jar
+    const generateCookieHeader = (globalThis as any).__generateCookieHeader;
     if (generateCookieHeader && !hasRequestHeader(httpRequest, "Cookie")) {
       const cookieHeader = generateCookieHeader(
         httpRequest.currentURL.href || String(httpRequest.currentURL),
@@ -2117,19 +3337,53 @@ const httpNetworkOrCacheFetch = async (
 
   // TODO Implement proxy authentication
 
-  // TODO Implement cache partitioning
-  httpCache = null;
+  // 23. In-memory, process-global HTTP cache (http_cache.ts). httpCache is just a non-null marker.
+  httpCache = (globalThis as any).__cacheGet ? {} : null;
+  // Cache mode from the request's `cache` option
+  httpRequest.cacheMode = httpRequest.cacheMode || request.cache || "default";
 
   if (httpCache === null) {
     httpRequest.cacheMode = "no-store";
   }
 
+  // 25. If httpRequest's cache mode is neither "no-store" nor "reload", look up a stored
+  // response: serve fresh hits, serve stale for force-cache/only-if-cached, else revalidate.
   if (
+    httpCache !== null &&
     httpRequest.cacheMode !== "no-store" &&
     httpRequest.cacheMode !== "reload"
   ) {
-    // TODO Implement cache logic (steps 1 and 2)
-    // This includes cache lookup, stale-while-revalidate handling, and cache validation
+    const cacheGet = (globalThis as any).__cacheGet;
+    const entry = typeof cacheGet === "function" ? cacheGet(httpRequest) : null;
+    if (entry) {
+      const now = Date.now();
+      const mode = httpRequest.cacheMode;
+      const fresh = (globalThis as any).__cacheIsFresh(entry, now);
+      if (mode === "force-cache" || mode === "only-if-cached") {
+        // Serve the stored response regardless of freshness
+        response = responseFromCachedEntry(
+          entry.response,
+          httpRequest.currentURL,
+          "local",
+        );
+      } else if (fresh && mode !== "no-cache") {
+        // Fresh hit
+        response = responseFromCachedEntry(
+          entry.response,
+          httpRequest.currentURL,
+          "local",
+        );
+      } else if ((globalThis as any).__cacheIsRevalidatable(entry)) {
+        // Stale or no-cache: revalidate, keeping the entry so a 304 can reuse its body
+        const cond = (globalThis as any).__cacheBuildConditionalHeaders(entry);
+        if (cond) {
+          for (const [n, v] of cond) setRequestHeader(httpRequest, n, v);
+          revalidatingFlag = true;
+          storedResponse = entry;
+        }
+      }
+      // Otherwise stale and not revalidatable, so fetch from the network
+    }
   }
 
   if (fetchParams.controller?.state === "aborted") {
@@ -2141,10 +3395,40 @@ const httpNetworkOrCacheFetch = async (
       return networkError();
     }
 
+    // Stream the body only when it won't be cached and is identity or a single
+    // gzip/br/zstd coding. Everything else uses the buffered decode path.
+    const STREAMABLE_CODINGS = new Set(["gzip", "x-gzip", "br", "zstd"]);
+    const streamDecider: StreamDecider = (status, headersList, _framing) => {
+      const willStore = httpCache !== null &&
+        httpRequest.cacheMode !== "no-store" &&
+        (globalThis as any).__cacheIsCacheable?.(httpRequest, {
+          status,
+          headersList,
+        }) === true;
+      if (willStore) return null;
+
+      // Collect the content-coding list
+      const codings = headersList
+        .filter(([n]) => n.toLowerCase() === "content-encoding")
+        .map(([, v]) => v)
+        .join(",")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter((s) => s.length > 0 && s !== "identity");
+      if (codings.length === 0) return { encoding: null }; // identity
+      // Only a single supported coding streams
+      if (codings.length === 1 && STREAMABLE_CODINGS.has(codings[0])) {
+        return { encoding: codings[0] };
+      }
+      return null;
+    };
+
+    // 10.2. Let forwardResponse be the result of running HTTP-network fetch given httpFetchParams, includeCredentials, and isNewConnectionFetch.
     const forwardResponse = await httpNetworkFetch(
       httpFetchParams,
       includeCredentials,
       isNewConnectionFetch,
+      streamDecider,
     );
 
     if (
@@ -2160,17 +3444,55 @@ const httpNetworkOrCacheFetch = async (
       forwardResponse?.status >= 200 &&
       forwardResponse?.status <= 399
     ) {
-      // TODO Invalidate cache
+      const invalidate = (globalThis as any).__cacheInvalidate;
+      if (typeof invalidate === "function") {
+        const targetHref = httpRequest.currentURL?.href || String(httpRequest.currentURL);
+        invalidate(targetHref);
+        const forwardHeaders: [string, string][] = forwardResponse.headersList || [];
+        for (const [hName, hVal] of forwardHeaders) {
+          const lower = hName.toLowerCase();
+          if (lower === "location" || lower === "content-location") {
+            try {
+              invalidate(new URL(hVal, targetHref).href);
+            } catch {
+              // Ignore malformed location headers.
+            }
+          }
+        }
+      }
       storedResponse = null;
     }
 
-    if (revalidatingFlag && forwardResponse?.status === 304) {
-      // TODO Update stored response with validation
+    // 10.4. If the revalidatingFlag is set and forwardResponse's status is 304,
+    // update the stored response's headers, reuse its body, and mark validated.
+    if (revalidatingFlag && forwardResponse?.status === 304 && storedResponse) {
+      const updated = (globalThis as any).__cacheUpdateOnNotModified(
+        storedResponse,
+        forwardResponse,
+      );
+      response = responseFromCachedEntry(
+        updated,
+        httpRequest.currentURL,
+        "validated",
+      );
     }
 
+    // 10.5. If response is null, set it to forwardResponse and store it if permitted.
     if (response === null) {
       response = forwardResponse;
-      // TODO Store in cache
+      // 10.5.2. Store httpRequest and forwardResponse in httpCache.
+      if (
+        httpCache !== null &&
+        httpRequest.cacheMode !== "no-store" &&
+        forwardResponse &&
+        forwardResponse.type !== "error"
+      ) {
+        try {
+          (globalThis as any).__cacheStore(httpRequest, forwardResponse);
+        } catch (_e) {
+          // A cache-store failure must never break the fetch
+        }
+      }
     }
   }
 

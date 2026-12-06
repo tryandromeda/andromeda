@@ -1,7 +1,7 @@
 // Advanced routing example
 // Pattern matching and multiple HTTP methods
 
-console.log("🚀 Starting routing server...\n");
+console.log("Starting routing server...\n");
 
 Andromeda.serve((req) => {
   const url = new URL(req.url);
@@ -112,7 +112,7 @@ Andromeda.serve((req) => {
   );
 });
 
-console.log("✅ Server running on http://127.0.0.1:8080/");
+console.log("Server running on http://127.0.0.1:8080/");
 console.log("  Try: curl http://127.0.0.1:8080/");
 console.log("  Try: curl http://127.0.0.1:8080/about");
 console.log("  Try: curl http://127.0.0.1:8080/users/123");

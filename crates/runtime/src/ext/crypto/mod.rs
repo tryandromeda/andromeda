@@ -94,6 +94,19 @@ impl CryptoExt {
                     3,
                     false,
                 ),
+                ExtensionOp::new(
+                    "internal_subtle_pbkdf2",
+                    Self::internal_subtle_pbkdf2,
+                    5,
+                    false,
+                ),
+                ExtensionOp::new("internal_subtle_raw", Self::internal_subtle_raw, 5, false),
+                ExtensionOp::new(
+                    "internal_subtle_raw_bytes",
+                    Self::internal_subtle_raw_bytes,
+                    5,
+                    false,
+                ),
                 // Key wrapping operations
                 ExtensionOp::new(
                     "internal_subtle_wrapKey",
@@ -310,6 +323,33 @@ impl CryptoExt {
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
         SubtleCrypto::derive_bits(agent, args, gc)
+    }
+
+    fn internal_subtle_pbkdf2<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        SubtleCrypto::pbkdf2(agent, args, gc)
+    }
+
+    fn internal_subtle_raw<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        SubtleCrypto::raw_op(agent, args, gc)
+    }
+
+    fn internal_subtle_raw_bytes<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        SubtleCrypto::raw_op_bytes(agent, args, gc)
     }
 
     fn internal_subtle_wrap_key<'gc>(

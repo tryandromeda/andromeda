@@ -13,10 +13,11 @@ use std::{
 
 use andromeda_core::{HostData, TaskId};
 use nova_vm::{
-    ecmascript::{Function, GcAgent, RealmRoot, Value},
+    ecmascript::{GcAgent, RealmRoot, Value},
     engine::Global,
 };
 
+use super::call_timer_callback;
 use crate::RuntimeMacroTask;
 
 #[derive(Default)]
@@ -38,21 +39,19 @@ impl TimeoutId {
         Self(index)
     }
 
-    /// Remove the timeout.
-    pub fn clear(self, host_data: &HostData<RuntimeMacroTask>) {
+    /// Remove the timeout, returning it if it was still pending.
+    fn take(self, host_data: &HostData<RuntimeMacroTask>) -> Option<Timeout> {
         let mut host_data_storage = host_data.storage.borrow_mut();
         let timeouts_storage: &mut TimeoutsStorage = host_data_storage.get_mut().unwrap();
-        let timeout = timeouts_storage.timeouts.remove(&self).unwrap();
-        host_data.clear_macro_task(timeout.task_id);
+        timeouts_storage.timeouts.remove(&self)
     }
 
-    /// Remove and abort the timeout.
+    /// Remove and abort the timeout. Unknown ids are ignored, as `clearTimeout` requires.
     pub fn clear_and_abort(self, host_data: &HostData<RuntimeMacroTask>) {
-        let mut host_data_storage = host_data.storage.borrow_mut();
-        let timeouts_storage: &mut TimeoutsStorage = host_data_storage.get_mut().unwrap();
-        let timeout = timeouts_storage.timeouts.remove(&self).unwrap();
-        host_data.abort_macro_task(timeout.task_id);
-        host_data.clear_macro_task(timeout.task_id);
+        if let Some(timeout) = self.take(host_data) {
+            host_data.abort_macro_task(timeout.task_id);
+            host_data.clear_macro_task(timeout.task_id);
+        }
     }
 
     /// Execute the Timeout callback.
@@ -62,17 +61,16 @@ impl TimeoutId {
         host_data: &HostData<RuntimeMacroTask>,
         realm_root: &RealmRoot,
     ) {
-        Timeout::with(host_data, &self, |timeout| {
-            let global_callback = &timeout.callback;
-            agent.run_in_realm(realm_root, |agent, gc| {
-                let callback = global_callback.get(agent, gc.nogc());
-                let callback_function: Function = callback.try_into().unwrap();
-                callback_function
-                    .call(agent, Value::Undefined, &mut [], gc)
-                    .unwrap();
-            });
+        // Remove it before calling into JS so the storage borrow isn't held during the callback
+        let Some(timeout) = self.take(host_data) else {
+            // Cleared after its task was already queued
+            return;
+        };
+        host_data.clear_macro_task(timeout.task_id);
+        agent.run_in_realm(realm_root, |agent, gc| {
+            let callback = timeout.callback.take(agent);
+            call_timer_callback(agent, callback, gc);
         });
-        self.clear(host_data);
     }
 }
 
@@ -93,7 +91,8 @@ impl Timeout {
     ) -> TimeoutId {
         let mut host_data_storage = host_data.storage.borrow_mut();
         let timeouts_storage: &mut TimeoutsStorage = host_data_storage.get_mut().unwrap();
-        let id = timeouts_storage.count.fetch_add(1, Ordering::Relaxed);
+        // Ids start at 1 so `clearTimeout(undefined)` (0) never clears a real timeout
+        let id = timeouts_storage.count.fetch_add(1, Ordering::Relaxed) + 1;
         let timeout_id = TimeoutId(id);
         let task_id = task_id(timeout_id);
         let timeout = Self {
@@ -105,17 +104,5 @@ impl Timeout {
         timeouts_storage.timeouts.insert(timeout_id, timeout);
 
         timeout_id
-    }
-
-    /// Run a closure with a reference to the [Timeout].
-    pub fn with(
-        host_data: &HostData<RuntimeMacroTask>,
-        timeout_id: &TimeoutId,
-        run: impl FnOnce(&Self),
-    ) {
-        let host_data_storage = host_data.storage.borrow();
-        let timeouts_storage: &TimeoutsStorage = host_data_storage.get().unwrap();
-        let timeout = timeouts_storage.timeouts.get(timeout_id).unwrap();
-        run(timeout);
     }
 }

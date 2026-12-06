@@ -147,19 +147,14 @@ impl TaskRunner {
     fn execute_task(&self, task_name: &str, task: &TaskDefinition) -> TaskResult<()> {
         let command_str = task.command();
 
-        // Set up working directory
-        // If task specifies a cwd, resolve it relative to the config directory
-        // Otherwise, use the current working directory where the user invoked the command
-        let working_dir = if let Some(cwd) = task.cwd() {
-            self.config_dir.join(cwd)
-        } else {
-            std::env::current_dir().map_err(|e| {
-                Box::new(CliError::config_error(
-                    "Failed to get current working directory".to_string(),
-                    None,
-                    Some(e),
-                ))
-            })?
+        // Invocation directory, exposed to the task as INIT_CWD like npm
+        let invocation_dir = std::env::current_dir().ok();
+
+        // Run in the config file's directory by default.
+        // A per-task `cwd` is relative to that directory.
+        let working_dir = match task.cwd() {
+            Some(cwd) => self.config_dir.join(cwd),
+            None => self.config_dir.clone(),
         };
 
         // Parse and execute the command
@@ -176,7 +171,11 @@ impl TaskRunner {
         // Set working directory
         cmd.current_dir(&working_dir);
 
-        // Set environment variables
+        if let Some(init_cwd) = &invocation_dir {
+            cmd.env("INIT_CWD", init_cwd);
+        }
+
+        // Set environment variables (these win over INIT_CWD if a task sets it)
         for (key, value) in task.env() {
             cmd.env(key, value);
         }
@@ -227,6 +226,8 @@ pub fn run_task(task_name: Option<String>) -> TaskResult<()> {
             ))
         })?
     };
+    // config_dir can be relative (e.g. "../.."), so make it absolute
+    let config_dir = std::fs::canonicalize(&config_dir).unwrap_or(config_dir);
 
     let task_runner = TaskRunner::new(config, config_dir);
 

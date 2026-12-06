@@ -52,10 +52,17 @@ declare function assertThrows(fn: () => void, message: string): void;
  * The Andromeda namespace for the Andromeda runtime.
  */
 declare namespace Andromeda {
+  function execPath(): string;
+  function cwd(): string;
+
   /**
-   * The `args` property contains the command-line arguments.
+   * The arguments passed to the script (everything after its path on
+   * `andromeda run`).
    */
   const args: string[];
+
+  /** The Andromeda runtime version. */
+  const version: string;
 
   // Text file operations
   /**
@@ -154,7 +161,7 @@ declare namespace Andromeda {
    * await Andromeda.create("hello.txt");
    * ```
    */
-  function create(path: string): Promise<void>;
+  function create(path: string): Promise<FsFile>;
 
   /**
    * copyFile asynchronously copies a file in the file system.
@@ -174,7 +181,10 @@ declare namespace Andromeda {
    * await Andromeda.remove("hello.txt");
    * ```
    */
-  function remove(path: string): Promise<void>;
+  function remove(
+    path: string,
+    options?: { recursive?: boolean },
+  ): Promise<void>;
 
   // Sync file operations
   /**
@@ -185,7 +195,7 @@ declare namespace Andromeda {
    * Andromeda.createSync("hello.txt");
    * ```
    */
-  function createSync(path: string): void;
+  function createSync(path: string): FsFile;
 
   /**
    * copyFileSync copies a file in the file system.
@@ -205,7 +215,7 @@ declare namespace Andromeda {
    * Andromeda.removeSync("hello.txt");
    * ```
    */
-  function removeSync(path: string): void;
+  function removeSync(path: string, options?: { recursive?: boolean }): void;
 
   /**
    * removeAllSync recursively removes a file or directory from the file system.
@@ -279,7 +289,7 @@ declare namespace Andromeda {
    * Andromeda.truncateSync("hello.txt", 100);
    * ```
    */
-  function truncateSync(path: string, length: number): void;
+  function truncateSync(path: string, len?: number): void;
 
   /**
    * chmodSync changes the permissions of a file or directory.
@@ -300,7 +310,7 @@ declare namespace Andromeda {
    * console.log("File descriptor:", fd);
    * ```
    */
-  function openSync(path: string, mode: string): number;
+  function openSync(path: string, options?: OpenOptions | string): FsFile;
 
   // Directory operations
   /**
@@ -311,7 +321,10 @@ declare namespace Andromeda {
    * Andromeda.mkdirSync("hello");
    * ```
    */
-  function mkdirSync(path: string): void;
+  function mkdirSync(
+    path: string,
+    options?: { recursive?: boolean; mode?: number },
+  ): void;
 
   /**
    * mkdir asynchronously creates a directory in the file system.
@@ -321,7 +334,10 @@ declare namespace Andromeda {
    * await Andromeda.mkdir("hello");
    * ```
    */
-  function mkdir(path: string): Promise<void>;
+  function mkdir(
+    path: string,
+    options?: { recursive?: boolean; mode?: number },
+  ): Promise<void>;
 
   /**
    * mkdirAllSync creates a directory and all its parent directories.
@@ -365,6 +381,10 @@ declare namespace Andromeda {
    */
   function sleep(duration: number): Promise<void>;
 
+  /**
+   * Standard input: line reads, raw byte reads, and raw
+   * mode for interactive (full-screen) programs.
+   */
   namespace stdin {
     /**
      * readLine reads a line from standard input.
@@ -376,6 +396,22 @@ declare namespace Andromeda {
      * ```
      */
     function readLine(): string;
+    /**
+     * Reads up to `p.length` bytes into `p`; resolves with how many were
+     * read, or null at end of input. In raw mode each keypress arrives as
+     * soon as it's typed.
+     */
+    function read(p: Uint8Array): Promise<number | null>;
+    /** Standard input as a byte stream. Cancelling it abandons a pending read. */
+    const readable: ReadableStream<Uint8Array>;
+    /**
+     * Turns raw mode on or off: keys arrive one at a time, unechoed and
+     * unprocessed. With `cbreak`, Ctrl+C still raises SIGINT. The terminal
+     * is restored when the process exits, however it exits.
+     */
+    function setRaw(mode: boolean, options?: { cbreak?: boolean }): void;
+    /** Whether stdin is a terminal. */
+    function isTerminal(): boolean;
   }
 
   /**
@@ -383,15 +419,41 @@ declare namespace Andromeda {
    */
   namespace stdout {
     /**
-     * write writes a string to standard output.
+     * write writes a string, or bytes (flushed immediately), to standard output.
      *
      * @example
      * ```ts
      * Andromeda.stdout.write("Hello, World!");
      * ```
      */
-    function write(message: string): void;
+    function write(message: string | Uint8Array): void;
+    /** Writes a line. */
+    function writeLine(message: string): void;
+    /** Writes bytes and flushes; returns how many were written. */
+    function writeSync(p: Uint8Array): number;
+    /** Whether stdout is a terminal. */
+    function isTerminal(): boolean;
   }
+
+  /** Standard error. */
+  namespace stderr {
+    /** Writes bytes and flushes; returns how many were written. */
+    function writeSync(p: Uint8Array): number;
+    /** Whether stderr is a terminal. */
+    function isTerminal(): boolean;
+  }
+
+  /**
+   * The terminal's size. Throws if no standard
+   * stream is a terminal. Listen for "SIGWINCH" to hear about resizes.
+   *
+   * @example
+   * ```ts
+   * const { columns, rows } = Andromeda.consoleSize();
+   * Andromeda.addSignalListener("SIGWINCH", () => console.log(Andromeda.consoleSize()));
+   * ```
+   */
+  function consoleSize(): { columns: number; rows: number };
 
   /**
    * env namespace for environment variables.
@@ -687,6 +749,233 @@ declare namespace Andromeda {
     spawn(): ChildProcess;
   }
 
+  // Files
+
+  /** Where `seek` counts from. */
+  enum SeekMode {
+    Start = 0,
+    Current = 1,
+    End = 2,
+  }
+
+  /** Options for `open`. With none, a file opens for reading. */
+  interface OpenOptions {
+    read?: boolean;
+    write?: boolean;
+    append?: boolean;
+    truncate?: boolean;
+    create?: boolean;
+    createNew?: boolean;
+    /** Permissions for a newly created file (Unix), e.g. 0o644. */
+    mode?: number;
+  }
+
+  /** Information about a file. */
+  interface FileInfo {
+    isFile: boolean;
+    isDirectory: boolean;
+    isSymlink: boolean;
+    size: number;
+    mtime: Date | null;
+    atime: Date | null;
+    birthtime: Date | null;
+    ctime: Date | null;
+    dev: number;
+    ino: number | null;
+    mode: number | null;
+    nlink: number | null;
+    uid: number | null;
+    gid: number | null;
+    rdev: number | null;
+    blksize: number | null;
+    blocks: number | null;
+    isBlockDevice: boolean | null;
+    isCharDevice: boolean | null;
+    isFifo: boolean | null;
+    isSocket: boolean | null;
+  }
+
+  /** A directory entry. */
+  interface DirEntry {
+    name: string;
+    isFile: boolean;
+    isDirectory: boolean;
+    isSymlink: boolean;
+  }
+
+  /** An open file. */
+  class FsFile {
+    private constructor();
+    readonly readable: ReadableStream<Uint8Array>;
+    readonly writable: WritableStream<Uint8Array>;
+    /** Bytes read into `p`, or null at end of file. */
+    read(p: Uint8Array): Promise<number | null>;
+    readSync(p: Uint8Array): number | null;
+    write(p: Uint8Array): Promise<number>;
+    writeSync(p: Uint8Array): number;
+    /** Resolves with the new position from the start of the file. */
+    seek(offset: number | bigint, whence: SeekMode): Promise<number>;
+    seekSync(offset: number | bigint, whence: SeekMode): number;
+    stat(): Promise<FileInfo>;
+    statSync(): FileInfo;
+    truncate(len?: number): Promise<void>;
+    truncateSync(len?: number): void;
+    sync(): Promise<void>;
+    syncSync(): void;
+    syncData(): Promise<void>;
+    syncDataSync(): void;
+    utime(atime: number | Date, mtime: number | Date): Promise<void>;
+    utimeSync(atime: number | Date, mtime: number | Date): void;
+    close(): void;
+  }
+
+  /** Error classes thrown by filesystem and network APIs. */
+  namespace errors {
+    class AddrInUse extends Error {}
+    class AddrNotAvailable extends Error {}
+    class AlreadyExists extends Error {}
+    class BadResource extends Error {}
+    class BrokenPipe extends Error {}
+    class Busy extends Error {}
+    class ConnectionAborted extends Error {}
+    class ConnectionRefused extends Error {}
+    class ConnectionReset extends Error {}
+    class FilesystemLoop extends Error {}
+    class Http extends Error {}
+    class Interrupted extends Error {}
+    class InvalidData extends Error {}
+    class IsADirectory extends Error {}
+    class NetworkUnreachable extends Error {}
+    class NotADirectory extends Error {}
+    class NotCapable extends Error {}
+    class NotConnected extends Error {}
+    class NotFound extends Error {}
+    class NotSupported extends Error {}
+    class PermissionDenied extends Error {}
+    class TimedOut extends Error {}
+    class UnexpectedEof extends Error {}
+    class WouldBlock extends Error {}
+    class WriteZero extends Error {}
+  }
+
+  /** Opens a file. */
+  function open(path: string, options?: OpenOptions): Promise<FsFile>;
+  /** Information about a file (following symlinks). */
+  function stat(path: string): Promise<FileInfo>;
+  function statSync(path: string): FileInfo;
+  /** Information about a file without following a symlink. */
+  function lstat(path: string): Promise<FileInfo>;
+  function lstatSync(path: string): FileInfo;
+  /** A directory's entries. */
+  function readDir(path: string): AsyncIterable<DirEntry>;
+  function readDirSync(path: string): DirEntry[];
+  function chmod(path: string, mode: number): Promise<void>;
+  /** Sets access and modification times (seconds since the epoch, or Dates). */
+  function utime(
+    path: string,
+    atime: number | Date,
+    mtime: number | Date,
+  ): Promise<void>;
+  function utimeSync(
+    path: string,
+    atime: number | Date,
+    mtime: number | Date,
+  ): void;
+  /** Creates a symbolic link at `newpath` pointing to `oldpath`. */
+  function symlink(
+    oldpath: string,
+    newpath: string,
+    options?: { type: "file" | "dir" },
+  ): Promise<void>;
+  function symlinkSync(
+    oldpath: string,
+    newpath: string,
+    options?: { type: "file" | "dir" },
+  ): void;
+  function readLink(path: string): Promise<string>;
+  function readLinkSync(path: string): string;
+  /** The absolute path with symlinks resolved. */
+  function realPath(path: string): Promise<string>;
+  function realPathSync(path: string): string;
+  function truncate(path: string, len?: number): Promise<void>;
+
+  // Sockets (see also the WinterTC "andromeda:sockets")
+
+  /** A network address. */
+  type Addr =
+    | { transport: "tcp"; hostname: string; port: number }
+    | { transport: "unix"; path: string };
+
+  /** A TCP or Unix-domain connection, optionally TLS. */
+  class Conn {
+    private constructor();
+    readonly localAddr: Addr;
+    readonly remoteAddr: Addr;
+    /** The bytes the peer sends. Closes when the peer stops sending. */
+    readonly readable: ReadableStream<Uint8Array>;
+    /** Chunks written here go to the peer. Closing it closes the connection. */
+    readonly writable: WritableStream<Uint8Array>;
+    /** Bytes read into `p`, or null once the peer has finished sending. */
+    read(p: Uint8Array): Promise<number | null>;
+    /** Writes all of `p`. */
+    write(p: Uint8Array): Promise<number>;
+    /** Stops sending (half-close); reading still works. */
+    closeWrite(): Promise<void>;
+    /** Turns Nagle's algorithm off (true, the default) or on. Plain TCP only. */
+    setNoDelay(noDelay?: boolean): void;
+    /** TLS connections: the negotiated ALPN protocol. */
+    handshake(): Promise<{ alpnProtocol: string | null }>;
+    close(): void;
+  }
+
+  /** A listening socket. Iterate it to accept connections until it's closed. */
+  class Listener implements AsyncIterable<Conn> {
+    private constructor();
+    /** The address it's bound to, with the real port when 0 was asked for. */
+    readonly addr: Addr;
+    accept(): Promise<Conn>;
+    /** Stops listening; a pending accept rejects and iteration ends. */
+    close(): void;
+    [Symbol.asyncIterator](): AsyncIterator<Conn>;
+  }
+
+  /** TLS settings for `connectTls` and `startTls`. */
+  interface TlsSettings {
+    /** Extra trusted CA certificates (PEM), on top of the bundled Mozilla roots. */
+    caCerts?: string[];
+    /** ALPN protocols to offer, e.g. ["h2", "http/1.1"]. */
+    alpnProtocols?: string[];
+    /** Name to verify and send as SNI, when it differs from `hostname` (Andromeda addition). */
+    serverName?: string;
+  }
+
+  /** Opens a TCP connection. */
+  function connect(
+    options: { hostname?: string; port: number; transport?: "tcp" },
+  ): Promise<Conn>;
+  /** Opens a Unix-domain connection. */
+  function connect(options: { transport: "unix"; path: string }): Promise<Conn>;
+  /** Opens a TLS connection. The handshake completes before it resolves. */
+  function connectTls(
+    options: { hostname?: string; port: number } & TlsSettings,
+  ): Promise<Conn>;
+  /** Upgrades an open TCP connection to TLS (STARTTLS). */
+  function startTls(
+    conn: Conn,
+    options?: { hostname?: string } & TlsSettings,
+  ): Promise<Conn>;
+  /** Listens for TCP connections. Port 0 picks a free port. */
+  function listen(
+    options: {
+      hostname?: string;
+      port: number;
+      transport?: "tcp";
+      reusePort?: boolean;
+    },
+  ): Listener;
+  /** Listens on a Unix-domain socket. The socket file is removed on close. */
+  function listen(options: { transport: "unix"; path: string }): Listener;
+
   // HTTP Server API
 
   /**
@@ -762,6 +1051,27 @@ declare namespace Andromeda {
    */
   function serve(handler: ServeHandler, options?: ServeOptions): Promise<void>;
   function serve(options: ServeOptions): Promise<void>;
+
+  interface UpgradeWebSocketOptions {
+    /** Selected subprotocol from the client's Sec-WebSocket-Protocol header. */
+    protocol?: string;
+    /** Close idle connections after this many seconds (0 disables). */
+    idleTimeout?: number;
+  }
+
+  interface WebSocketUpgrade {
+    socket: WebSocket;
+    response: Response;
+  }
+
+  /**
+   * Upgrades an incoming HTTP Request to a WebSocket connection, matching
+   * Deno.upgradeWebSocket.
+   */
+  function upgradeWebSocket(
+    request: Request,
+    options?: UpgradeWebSocketOptions,
+  ): WebSocketUpgrade;
 }
 /**
  * The `prompt` function prompts the user for input.
@@ -1584,6 +1894,46 @@ declare const TextEncoder: {
 // @ts-ignore Deno type issues
 declare const TextDecoder: {
   new (label?: string, options?: TextDecoderOptions): TextDecoder;
+};
+
+type CompressionFormat = "deflate" | "deflate-raw" | "gzip" | "brotli";
+type AllowSharedBufferSource = ArrayBuffer | SharedArrayBuffer | ArrayBufferView;
+
+interface CompressionStream {
+  readonly readable: ReadableStream<Uint8Array>;
+  readonly writable: WritableStream<BufferSource>;
+}
+declare const CompressionStream: {
+  prototype: CompressionStream;
+  new(format: CompressionFormat): CompressionStream;
+};
+interface DecompressionStream {
+  readonly readable: ReadableStream<Uint8Array>;
+  readonly writable: WritableStream<BufferSource>;
+}
+declare const DecompressionStream: {
+  prototype: DecompressionStream;
+  new(format: CompressionFormat): DecompressionStream;
+};
+interface TextEncoderStream {
+  readonly encoding: "utf-8";
+  readonly readable: ReadableStream<Uint8Array>;
+  readonly writable: WritableStream<string>;
+}
+declare const TextEncoderStream: {
+  prototype: TextEncoderStream;
+  new(): TextEncoderStream;
+};
+interface TextDecoderStream {
+  readonly encoding: string;
+  readonly fatal: boolean;
+  readonly ignoreBOM: boolean;
+  readonly readable: ReadableStream<string>;
+  readonly writable: WritableStream<AllowSharedBufferSource>;
+}
+declare const TextDecoderStream: {
+  prototype: TextDecoderStream;
+  new(label?: string, options?: TextDecoderOptions): TextDecoderStream;
 };
 
 /**
@@ -2518,193 +2868,207 @@ declare const sqlite: {
   constants: typeof constants;
 };
 
-/**
- * Queuing strategy interface
- */
+interface QueuingStrategyInit {
+  highWaterMark: number;
+}
+type QueuingStrategySizeCallback<T = any> = (chunk: T) => number;
 interface QueuingStrategy<T = any> {
   highWaterMark?: number;
-  size?(chunk: T): number;
+  size?: QueuingStrategySizeCallback<T>;
 }
-
-/**
- * CountQueuingStrategy implementation
- * Measures the size of a chunk as 1
- */
 declare class CountQueuingStrategy implements QueuingStrategy {
+  constructor(init: QueuingStrategyInit);
   readonly highWaterMark: number;
-  constructor(init: { highWaterMark: number });
-  size(chunk?: any): number;
+  readonly size: (chunk?: any) => number;
 }
-
-/**
- * ByteLengthQueuingStrategy implementation
- * Measures the size of a chunk by its byteLength property
- */
 declare class ByteLengthQueuingStrategy implements QueuingStrategy {
+  constructor(init: QueuingStrategyInit);
   readonly highWaterMark: number;
-  constructor(init: { highWaterMark: number });
-  size(chunk?: any): number;
+  readonly size: QueuingStrategySizeCallback;
 }
 
-/**
- * ReadableStream default controller interface
- */
-interface ReadableStreamDefaultController<R = any> {
-  readonly desiredSize: number | null;
-  close(): void;
-  enqueue(chunk?: R): void;
-  error(e?: any): void;
+type ReadableStreamDefaultReadResult<T> =
+  | { done: false; value: T }
+  | { done: true; value: undefined };
+type ReadableStreamBYOBReadResult<T extends ArrayBufferView> =
+  | { done: false; value: T }
+  | { done: true; value: T | undefined };
+type ReadableStreamReadResult<T> = ReadableStreamDefaultReadResult<T>;
+interface ReadableStreamBYOBReaderReadOptions {
+  min?: number;
 }
-
-/**
- * ReadableStreamDefaultReader interface
- */
-interface ReadableStreamDefaultReader<R = any> {
-  readonly closed: Promise<undefined>;
-  cancel(reason?: any): Promise<void>;
-  read(): Promise<ReadableStreamReadResult<R>>;
-  releaseLock(): void;
+interface ReadableStreamGetReaderOptions {
+  mode?: "byob";
 }
-
-/**
- * ReadableStream read result interface
- */
-interface ReadableStreamReadResult<T> {
-  done: boolean;
-  value: T;
+interface ReadableStreamIteratorOptions {
+  preventCancel?: boolean;
 }
-
-/**
- * ReadableStream underlying source interface
- */
-interface ReadableStreamUnderlyingSource<R = any> {
-  start?(controller: ReadableStreamDefaultController<R>): void | Promise<void>;
-  pull?(controller: ReadableStreamDefaultController<R>): void | Promise<void>;
-  cancel?(reason?: any): void | Promise<void>;
+interface ReadableStreamAsyncIterator<T> extends AsyncIterableIterator<T> {
+  next(): Promise<IteratorResult<T, undefined>>;
+  return(value?: any): Promise<IteratorResult<T, any>>;
+}
+interface UnderlyingSource<T = any> {
+  start?(controller: ReadableStreamDefaultController<T>): any;
+  pull?(
+    controller: ReadableStreamDefaultController<T>,
+  ): void | PromiseLike<void>;
+  cancel?(reason?: any): void | PromiseLike<void>;
   type?: undefined;
 }
-
-/**
- * Pipe options interface
- */
-interface PipeOptions {
-  preventClose?: boolean;
+interface UnderlyingByteSource {
+  type: "bytes";
+  autoAllocateChunkSize?: number;
+  start?(controller: ReadableByteStreamController): any;
+  pull?(controller: ReadableByteStreamController): void | PromiseLike<void>;
+  cancel?(reason?: any): void | PromiseLike<void>;
+}
+interface StreamPipeOptions {
   preventAbort?: boolean;
   preventCancel?: boolean;
+  preventClose?: boolean;
   signal?: AbortSignal;
 }
-
-/**
- * ReadableStream implementation
- */
-declare class ReadableStream<R = any> {
+interface ReadableWritablePair<R = any, W = any> {
+  readable: ReadableStream<R>;
+  writable: WritableStream<W>;
+}
+type ReadableStreamReader<T> =
+  | ReadableStreamDefaultReader<T>
+  | ReadableStreamBYOBReader;
+declare class ReadableStream<T = any> implements AsyncIterable<T> {
   constructor(
-    underlyingSource?: ReadableStreamUnderlyingSource<R>,
-    strategy?: QueuingStrategy<R>,
+    source: UnderlyingByteSource,
+    strategy?: { highWaterMark?: number; size?: undefined },
   );
-
+  constructor(source?: UnderlyingSource<T>, strategy?: QueuingStrategy<T>);
+  static from<T>(
+    iterable: Iterable<T | PromiseLike<T>> | AsyncIterable<T>,
+  ): ReadableStream<T>;
   readonly locked: boolean;
   cancel(reason?: any): Promise<void>;
-  getReader(): ReadableStreamDefaultReader<R>;
-  pipeThrough<T>(
-    transform: { readable: ReadableStream<T>; writable: WritableStream<R> },
-    options?: PipeOptions,
-  ): ReadableStream<T>;
-  pipeTo(destination: WritableStream<R>, options?: PipeOptions): Promise<void>;
-  tee(): [ReadableStream<R>, ReadableStream<R>];
-  [Symbol.asyncIterator](): AsyncIterator<R>;
+  getReader(options: { mode: "byob" }): ReadableStreamBYOBReader;
+  getReader(options?: { mode?: undefined }): ReadableStreamDefaultReader<T>;
+  getReader(options?: ReadableStreamGetReaderOptions): ReadableStreamReader<T>;
+  pipeTo(
+    destination: WritableStream<T>,
+    options?: StreamPipeOptions,
+  ): Promise<void>;
+  pipeThrough<R>(
+    pair: ReadableWritablePair<R, T>,
+    options?: StreamPipeOptions,
+  ): ReadableStream<R>;
+  tee(): [ReadableStream<T>, ReadableStream<T>];
+  values(
+    options?: ReadableStreamIteratorOptions,
+  ): ReadableStreamAsyncIterator<T>;
+  [Symbol.asyncIterator](
+    options?: ReadableStreamIteratorOptions,
+  ): ReadableStreamAsyncIterator<T>;
 }
-
-/**
- * WritableStreamDefaultController interface
- */
-interface WritableStreamDefaultController {
-  error(e?: any): void;
-}
-
-/**
- * WritableStreamDefaultWriter interface
- */
-interface WritableStreamDefaultWriter<W = any> {
+declare class ReadableStreamDefaultReader<T = any> {
+  constructor(stream: ReadableStream<T>);
   readonly closed: Promise<undefined>;
-  readonly desiredSize: number | null;
-  readonly ready: Promise<undefined>;
-  abort(reason?: any): Promise<void>;
-  close(): Promise<void>;
+  read(): Promise<ReadableStreamDefaultReadResult<T>>;
+  cancel(reason?: any): Promise<void>;
   releaseLock(): void;
-  write(chunk: W): Promise<void>;
+}
+declare class ReadableStreamBYOBReader {
+  constructor(stream: ReadableStream);
+  readonly closed: Promise<undefined>;
+  read<T extends ArrayBufferView>(
+    view: T,
+    options?: ReadableStreamBYOBReaderReadOptions,
+  ): Promise<ReadableStreamBYOBReadResult<T>>;
+  cancel(reason?: any): Promise<void>;
+  releaseLock(): void;
+}
+declare class ReadableStreamDefaultController<T = any> {
+  private constructor();
+  readonly desiredSize: number | null;
+  close(): void;
+  enqueue(chunk?: T): void;
+  error(reason?: any): void;
+}
+declare class ReadableByteStreamController {
+  private constructor();
+  readonly desiredSize: number | null;
+  readonly byobRequest: ReadableStreamBYOBRequest | null;
+  close(): void;
+  enqueue(chunk: ArrayBufferView): void;
+  error(reason?: any): void;
+}
+declare class ReadableStreamBYOBRequest {
+  private constructor();
+  readonly view: Uint8Array | null;
+  respond(bytesWritten: number): void;
+  respondWithNewView(view: ArrayBufferView): void;
 }
 
-/**
- * WritableStream underlying sink interface
- */
-interface WritableStreamUnderlyingSink<W = any> {
-  start?(controller: WritableStreamDefaultController): void | Promise<void>;
+interface UnderlyingSink<T = any> {
+  start?(controller: WritableStreamDefaultController): any;
   write?(
-    chunk: W,
+    chunk: T,
     controller: WritableStreamDefaultController,
-  ): void | Promise<void>;
-  close?(): void | Promise<void>;
-  abort?(reason?: any): void | Promise<void>;
+  ): void | PromiseLike<void>;
+  close?(): void | PromiseLike<void>;
+  abort?(reason?: any): void | PromiseLike<void>;
   type?: undefined;
 }
-
-/**
- * WritableStream implementation
- */
-declare class WritableStream<W = any> {
-  constructor(
-    underlyingSink?: WritableStreamUnderlyingSink<W>,
-    strategy?: QueuingStrategy<W>,
-  );
-
+declare class WritableStream<T = any> {
+  constructor(sink?: UnderlyingSink<T>, strategy?: QueuingStrategy<T>);
   readonly locked: boolean;
+  getWriter(): WritableStreamDefaultWriter<T>;
   abort(reason?: any): Promise<void>;
   close(): Promise<void>;
-  getWriter(): WritableStreamDefaultWriter<W>;
 }
-
-/**
- * TransformStreamDefaultController interface
- */
-interface TransformStreamDefaultController<O = any> {
+declare class WritableStreamDefaultWriter<T = any> {
+  constructor(stream: WritableStream<T>);
+  readonly closed: Promise<undefined>;
+  readonly ready: Promise<undefined>;
   readonly desiredSize: number | null;
-  enqueue(chunk?: O): void;
+  write(chunk?: T): Promise<void>;
+  close(): Promise<void>;
+  abort(reason?: any): Promise<void>;
+  releaseLock(): void;
+}
+declare class WritableStreamDefaultController {
+  private constructor();
+  readonly signal: AbortSignal;
   error(reason?: any): void;
-  terminate(): void;
 }
 
-/**
- * Transformer interface
- */
 interface Transformer<I = any, O = any> {
-  start?(
-    controller: TransformStreamDefaultController<O>,
-  ): void | Promise<void>;
+  start?(controller: TransformStreamDefaultController<O>): any;
   transform?(
     chunk: I,
     controller: TransformStreamDefaultController<O>,
-  ): void | Promise<void>;
+  ): void | PromiseLike<void>;
   flush?(
     controller: TransformStreamDefaultController<O>,
-  ): void | Promise<void>;
+  ): void | PromiseLike<void>;
+  cancel?(reason?: any): void | PromiseLike<void>;
   readableType?: undefined;
   writableType?: undefined;
 }
-
-/**
- * TransformStream implementation
- */
 declare class TransformStream<I = any, O = any> {
   constructor(
     transformer?: Transformer<I, O>,
     writableStrategy?: QueuingStrategy<I>,
     readableStrategy?: QueuingStrategy<O>,
   );
-
   readonly readable: ReadableStream<O>;
   readonly writable: WritableStream<I>;
 }
+declare class TransformStreamDefaultController<T = any> {
+  private constructor();
+  readonly desiredSize: number | null;
+  enqueue(chunk?: T): void;
+  error(reason?: any): void;
+  terminate(): void;
+}
+type ReadableStreamUnderlyingSource<T = any> = UnderlyingSource<T>;
+type WritableStreamUnderlyingSink<T = any> = UnderlyingSink<T>;
+type PipeOptions = StreamPipeOptions;
 
 interface WorkerOptions {
   /** Andromeda supports only `"module"` workers. */
@@ -2789,3 +3153,114 @@ declare function close(): void;
 declare const name: string;
 declare let onmessage: ((event: MessageEvent) => void) | null;
 declare let onmessageerror: ((event: MessageEvent) => void) | null;
+
+/**
+ * The WinterTC Sockets API (https://sockets-api.proposal.wintertc.org/).
+ *
+ * @example
+ * ```ts
+ * import { connect } from "andromeda:sockets";
+ * const socket = connect("example.com:443", { secureTransport: "on" });
+ * await socket.opened;
+ * ```
+ */
+declare module "andromeda:sockets" {
+  interface SocketAddress {
+    hostname: string;
+    port: number;
+  }
+  type AnySocketAddress = string | SocketAddress;
+  interface SocketOptions {
+    /** "off" (default), "on" (TLS), or "starttls" (plain until startTls()). */
+    secureTransport?: "off" | "on" | "starttls";
+    /** Keep the writable open after the peer's FIN. Default false. */
+    allowHalfOpen?: boolean;
+    sni?: string | null;
+    alpn?: string[];
+  }
+  interface SocketInfo {
+    remoteAddress: string | null;
+    localAddress: string | null;
+    alpn: string | null;
+  }
+  class Socket {
+    private constructor();
+    readonly readable: ReadableStream<Uint8Array>;
+    readonly writable: WritableStream<BufferSource | string>;
+    readonly opened: Promise<SocketInfo>;
+    readonly closed: Promise<void>;
+    readonly upgraded: boolean;
+    close(reason?: unknown): Promise<void>;
+    startTls(): Socket;
+  }
+  /** A TypeError whose message starts with "SocketError: ". */
+  class SocketError extends TypeError {}
+  function connect(address: AnySocketAddress, options?: SocketOptions): Socket;
+}
+
+interface URLSearchParams {
+  readonly size: number;
+  append(name: string, value: string): void;
+  delete(name: string, value?: string): void;
+  get(name: string): string | null;
+  getAll(name: string): string[];
+  has(name: string, value?: string): boolean;
+  set(name: string, value: string): void;
+  sort(): void;
+  toString(): string;
+  forEach(callback: (value: string, key: string, parent: URLSearchParams) => void, thisArg?: unknown): void;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string>;
+  entries(): IterableIterator<[string, string]>;
+  [Symbol.iterator](): IterableIterator<[string, string]>;
+}
+declare const URLSearchParams: {
+  prototype: URLSearchParams;
+  new(init?: string | Record<string, string> | Iterable<Iterable<string>> | URLSearchParams): URLSearchParams;
+};
+interface URLPatternInit {
+  baseURL?: string;
+  protocol?: string;
+  username?: string;
+  password?: string;
+  hostname?: string;
+  port?: string;
+  pathname?: string;
+  search?: string;
+  hash?: string;
+}
+type URLPatternInput = string | URLPatternInit;
+interface URLPatternOptions { ignoreCase?: boolean; }
+interface URLPatternComponentResult {
+  input: string;
+  groups: Record<string, string | undefined>;
+}
+interface URLPatternResult {
+  inputs: URLPatternInput[];
+  protocol: URLPatternComponentResult;
+  username: URLPatternComponentResult;
+  password: URLPatternComponentResult;
+  hostname: URLPatternComponentResult;
+  port: URLPatternComponentResult;
+  pathname: URLPatternComponentResult;
+  search: URLPatternComponentResult;
+  hash: URLPatternComponentResult;
+}
+interface URLPattern {
+  readonly protocol: string;
+  readonly username: string;
+  readonly password: string;
+  readonly hostname: string;
+  readonly port: string;
+  readonly pathname: string;
+  readonly search: string;
+  readonly hash: string;
+  readonly hasRegExpGroups: boolean;
+  test(input?: URLPatternInput, baseURL?: string): boolean;
+  exec(input?: URLPatternInput, baseURL?: string): URLPatternResult | null;
+}
+declare const URLPattern: {
+  prototype: URLPattern;
+  new(input?: URLPatternInput, options?: URLPatternOptions): URLPattern;
+  new(input: URLPatternInput, baseURL: string, options?: URLPatternOptions): URLPattern;
+};

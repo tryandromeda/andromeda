@@ -22,7 +22,10 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Mutex;
 
 use nova_vm::{
-    ecmascript::{Agent, ArgumentsList, JsResult, PromiseCapability, Value},
+    ecmascript::{
+        Agent, ArgumentsList, ExceptionType, JsResult, PromiseCapability, Value,
+        uint8_array_copy_to_vec,
+    },
     engine::{Bindable, GcScope, Global},
 };
 
@@ -33,17 +36,34 @@ use andromeda_core::{
 use crate::RuntimeMacroTask;
 
 /// Resource types for network operations
+///
+/// TCP streams keep separately locked read and write halves so a pending read can't block writes.
 #[derive(Clone)]
 pub struct TcpStreamResource {
-    pub stream: Arc<Mutex<TcpStream>>,
+    pub reader: Arc<Mutex<tokio::net::tcp::OwnedReadHalf>>,
+    pub writer: Arc<Mutex<tokio::net::tcp::OwnedWriteHalf>>,
     pub local_addr: SocketAddr,
     pub remote_addr: SocketAddr,
+}
+
+impl TcpStreamResource {
+    pub fn new(stream: TcpStream, local_addr: SocketAddr, remote_addr: SocketAddr) -> Self {
+        let (reader, writer) = stream.into_split();
+        Self {
+            reader: Arc::new(Mutex::new(reader)),
+            writer: Arc::new(Mutex::new(writer)),
+            local_addr,
+            remote_addr,
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct TcpListenerResource {
     pub listener: Arc<Mutex<TcpListener>>,
     pub local_addr: SocketAddr,
+    /// Set when the listener closes, so a waiting `accept` ends instead of keeping the event loop alive.
+    pub closed: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 #[derive(Clone)]
@@ -87,6 +107,26 @@ struct NetExtResources {
     unix_datagrams: ResourceTable<UnixDatagramResource>,
 }
 
+/// Decode a hex string into its exact bytes. Errors on odd length or non-hex chars.
+fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
+    if !s.len().is_multiple_of(2) {
+        return Err("Invalid hex string length".to_string());
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut i = 0;
+    while i < bytes.len() {
+        let hi = (bytes[i] as char).to_digit(16);
+        let lo = (bytes[i + 1] as char).to_digit(16);
+        match (hi, lo) {
+            (Some(h), Some(l)) => out.push((h * 16 + l) as u8),
+            _ => return Err("Invalid hex character".to_string()),
+        }
+        i += 2;
+    }
+    Ok(out)
+}
+
 #[derive(Default)]
 pub struct NetExt;
 
@@ -97,11 +137,12 @@ impl NetExt {
             name: "andromeda:net",
             ops: vec![
                 ExtensionOp::new("tcp_connect", Self::internal_tcp_connect, 2, false),
+                // global: false, like the other tcp_* ops on __andromeda__
                 ExtensionOp::new(
                     "tcp_connect_async",
                     Self::internal_tcp_connect_async,
                     2,
-                    true,
+                    false,
                 ),
                 ExtensionOp::new("tcp_listen", Self::internal_tcp_listen, 3, false),
                 ExtensionOp::new("tcp_accept", Self::internal_tcp_accept, 1, false),
@@ -113,8 +154,36 @@ impl NetExt {
                 ),
                 ExtensionOp::new("tcp_read", Self::internal_tcp_read, 2, false),
                 ExtensionOp::new("tcp_read_async", Self::internal_tcp_read_async, 2, false),
+                // Binary-safe variant: resolves with a hex string instead of lossy UTF-8
+                ExtensionOp::new(
+                    "tcp_read_async_hex",
+                    Self::internal_tcp_read_async_hex,
+                    2,
+                    false,
+                ),
+                // Resolves with a Uint8Array of the bytes read (empty at EOF)
+                ExtensionOp::new(
+                    "tcp_read_async_bytes",
+                    Self::internal_tcp_read_async_bytes,
+                    2,
+                    false,
+                ),
                 ExtensionOp::new("tcp_write", Self::internal_tcp_write, 2, false),
                 ExtensionOp::new("tcp_write_async", Self::internal_tcp_write_async, 2, false),
+                // Binary-safe variant: takes a hex string of the bytes to write
+                ExtensionOp::new(
+                    "tcp_write_async_hex",
+                    Self::internal_tcp_write_async_hex,
+                    2,
+                    false,
+                ),
+                // Takes a Uint8Array directly, skipping the hex string
+                ExtensionOp::new(
+                    "tcp_write_async_bytes",
+                    Self::internal_tcp_write_async_bytes,
+                    2,
+                    false,
+                ),
                 ExtensionOp::new("tcp_close", Self::internal_tcp_close, 1, false),
                 ExtensionOp::new(
                     "tcp_listener_close",
@@ -281,24 +350,38 @@ impl NetExt {
         let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
         let macro_task_tx = host_data.macro_task_tx();
 
+        // Clone the stream table so the task can register the stream and return its real rid
+        let tcp_streams = Self::get_net_resources(agent).unwrap().tcp_streams.clone();
+
         host_data.spawn_macro_task(async move {
             let addr = NetAddr::new(host, port);
             match TcpOps::connect(&addr).await {
                 Ok(stream_wrapper) => {
                     let local_addr = stream_wrapper.local_addr();
                     let remote_addr = stream_wrapper.remote_addr();
-                    // Store stream in resource table and return resource ID
-                    let _resource = TcpStreamResource {
-                        stream: stream_wrapper.stream,
+                    // The wrapper was just created, so this is its only reference
+                    let stream = match Arc::try_unwrap(stream_wrapper.stream) {
+                        Ok(stream) => stream.into_inner(),
+                        Err(_) => {
+                            let _ = macro_task_tx.send(MacroTask::User(
+                                RuntimeMacroTask::RejectPromise(
+                                    root_value,
+                                    "Error: TCP stream is shared".to_string(),
+                                ),
+                            ));
+                            return;
+                        }
+                    };
+                    // Store the stream and return its real rid
+                    let resource_id = tcp_streams.push(TcpStreamResource::new(
+                        stream,
                         local_addr,
                         remote_addr,
-                    };
+                    ));
 
-                    // TODO get actual resource ID
-                    let resource_id = 1;
                     let result = format!(
                         "{{\"success\":true,\"localAddr\":\"{}\",\"remoteAddr\":\"{}\",\"resourceId\":{}}}",
-                        local_addr, remote_addr, resource_id
+                        local_addr, remote_addr, resource_id.index()
                     );
                     macro_task_tx
                         .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithString(
@@ -372,6 +455,7 @@ impl NetExt {
                         let resource = TcpListenerResource {
                             listener: listener_wrapper.listener,
                             local_addr,
+                            closed: Arc::new(tokio::sync::watch::channel(false).0),
                         };
                         // For synchronous operations, store in resource table
                         match Self::get_net_resources_mut(agent) {
@@ -457,11 +541,29 @@ impl NetExt {
             Ok(listener_resource) => {
                 let tcp_streams = resources.tcp_streams.clone();
                 let listener = Arc::clone(&listener_resource.listener);
+                let mut closed = listener_resource.closed.subscribe();
 
                 host_data.spawn_macro_task(async move {
                     #[allow(unused_mut)]
                     let mut listener_guard = listener.lock().await;
-                    match listener_guard.accept().await {
+                    let accepted = if *closed.borrow() {
+                        None
+                    } else {
+                        let accept = std::pin::pin!(listener_guard.accept());
+                        let close = std::pin::pin!(closed.wait_for(|closed| *closed));
+                        match futures::future::select(accept, close).await {
+                            futures::future::Either::Left((accepted, _)) => Some(accepted),
+                            futures::future::Either::Right(_) => None,
+                        }
+                    };
+                    let Some(accepted) = accepted else {
+                        let _ = macro_task_tx.send(MacroTask::User(RuntimeMacroTask::RejectPromise(
+                            root_value,
+                            "Listener closed".to_string(),
+                        )));
+                        return;
+                    };
+                    match accepted {
                         Ok((stream, remote_addr)) => {
                             let local_addr = match stream.local_addr() {
                                 Ok(addr) => addr,
@@ -476,11 +578,11 @@ impl NetExt {
                                 }
                             };
 
-                            let resource_id = tcp_streams.push(TcpStreamResource {
+                            let resource_id = tcp_streams.push(TcpStreamResource::new(
+                                stream,
                                 local_addr,
                                 remote_addr,
-                                stream: Arc::new(Mutex::new(stream))
-                            });
+                            ));
 
                             let result = format!(
                                 "{{\"success\":true,\"localAddr\":\"{}\",\"remoteAddr\":\"{}\",\"resourceId\":{}}}",
@@ -589,7 +691,7 @@ impl NetExt {
                 host_data.spawn_macro_task(async move {
                     use tokio::io::AsyncReadExt;
 
-                    let mut stream_guard = stream.stream.lock().await;
+                    let mut stream_guard = stream.reader.lock().await;
                     let mut buffer = vec![0u8; buffer_size];
 
                     match stream_guard.read(&mut buffer).await {
@@ -599,6 +701,159 @@ impl NetExt {
                             macro_task_tx
                                 .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithString(
                                     root_value, data,
+                                )))
+                                .unwrap();
+                        }
+                        Err(e) => {
+                            macro_task_tx
+                                .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
+                                    root_value,
+                                    format!("Error reading from TCP stream: {}", e),
+                                )))
+                                .unwrap();
+                        }
+                    }
+                });
+            }
+            None => {
+                host_data.spawn_macro_task(async move {
+                    macro_task_tx
+                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
+                            root_value,
+                            format!("Error: TCP stream resource {} not found", resource_id),
+                        )))
+                        .unwrap();
+                });
+            }
+        }
+
+        Ok(Value::Promise(promise_capability.promise()).unbind())
+    }
+
+    /// TCP read (async, binary-safe). Resolves with a hex string of the bytes read ("" on EOF).
+    pub fn internal_tcp_read_async_bytes<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let resource_id_binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
+        let buffer_size_binding = args.get(1).to_string(agent, gc.reborrow()).unbind()?;
+        let resource_id = resource_id_binding
+            .as_str(agent)
+            .unwrap_or("")
+            .parse::<u32>()
+            .ok();
+        let buffer_size = buffer_size_binding
+            .as_str(agent)
+            .unwrap_or("")
+            .parse::<usize>()
+            .ok()
+            .map(|size| size.clamp(1, 65536));
+
+        let promise_capability = PromiseCapability::new(agent, gc.nogc());
+        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
+        let host_data = agent.get_host_data();
+        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
+        let macro_task_tx = host_data.macro_task_tx();
+        let stream = resource_id.and_then(|id| {
+            Self::get_net_resources(agent)
+                .ok()?
+                .tcp_streams
+                .get(Rid::from_index(id))
+        });
+
+        host_data.spawn_macro_task(async move {
+            use tokio::io::AsyncReadExt;
+            let (Some(stream), Some(buffer_size)) = (stream, buffer_size) else {
+                let _ = macro_task_tx.send(MacroTask::User(RuntimeMacroTask::RejectPromise(
+                    root_value,
+                    "Error: TCP stream resource not found".to_string(),
+                )));
+                return;
+            };
+            let mut buffer = vec![0u8; buffer_size];
+            let result = stream.reader.lock().await.read(&mut buffer).await;
+            let task = match result {
+                Ok(n) => {
+                    buffer.truncate(n);
+                    RuntimeMacroTask::ResolvePromiseWithUint8Array(root_value, buffer)
+                }
+                Err(e) => RuntimeMacroTask::RejectPromise(
+                    root_value,
+                    format!("Error reading from TCP stream: {e}"),
+                ),
+            };
+            let _ = macro_task_tx.send(MacroTask::User(task));
+        });
+
+        Ok(Value::Promise(promise_capability.promise()).unbind())
+    }
+
+    pub fn internal_tcp_read_async_hex<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let resource_id_binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
+        let buffer_size_binding = args.get(1).to_string(agent, gc.reborrow()).unbind()?;
+
+        let resource_id_str = resource_id_binding
+            .as_str(agent)
+            .expect("String is not valid UTF-8");
+        let buffer_size_str = buffer_size_binding
+            .as_str(agent)
+            .expect("String is not valid UTF-8");
+
+        let resource_id: u32 = match resource_id_str.parse() {
+            Ok(id) => id,
+            Err(_) => {
+                return Ok(Value::from_string(
+                    agent,
+                    "Error: Invalid resource ID".to_string(),
+                    gc.nogc(),
+                )
+                .unbind());
+            }
+        };
+
+        let buffer_size: usize = match buffer_size_str.parse::<usize>() {
+            Ok(size) => std::cmp::min(size, 65536),
+            Err(_) => {
+                return Ok(Value::from_string(
+                    agent,
+                    "Error: Invalid buffer size".to_string(),
+                    gc.nogc(),
+                )
+                .unbind());
+            }
+        };
+
+        let promise_capability = PromiseCapability::new(agent, gc.nogc());
+        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
+
+        let host_data = agent.get_host_data();
+        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
+        let macro_task_tx = host_data.macro_task_tx();
+        let resources = Self::get_net_resources_mut(agent).unwrap();
+
+        let stream = resources.tcp_streams.get(Rid::from_index(resource_id));
+
+        match stream {
+            Some(stream) => {
+                host_data.spawn_macro_task(async move {
+                    use tokio::io::AsyncReadExt;
+
+                    let mut stream_guard = stream.reader.lock().await;
+                    let mut buffer = vec![0u8; buffer_size];
+
+                    match stream_guard.read(&mut buffer).await {
+                        Ok(n) => {
+                            buffer.truncate(n);
+                            macro_task_tx
+                                .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithBytes(
+                                    root_value, buffer,
                                 )))
                                 .unwrap();
                         }
@@ -692,7 +947,7 @@ impl NetExt {
 
                     let bytes = data.as_bytes();
 
-                    match stream.stream.lock().await.write_all(bytes).await {
+                    match stream.writer.lock().await.write_all(bytes).await {
                         Ok(()) => {
                             let result =
                                 format!("{{\"success\":true,\"bytesWritten\":{}}}", bytes.len());
@@ -726,6 +981,143 @@ impl NetExt {
         }
 
         Ok(Value::Promise(promise_capability.promise()).unbind())
+    }
+
+    fn write_tcp_bytes<'gc>(
+        agent: &mut Agent,
+        resource_id: u32,
+        bytes: Vec<u8>,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let promise_capability = PromiseCapability::new(agent, gc.nogc());
+        let root_value = Global::new(agent, Value::from(promise_capability.promise()).unbind());
+
+        let host_data = agent.get_host_data();
+        let host_data: &HostData<RuntimeMacroTask> = host_data.downcast_ref().unwrap();
+        let macro_task_tx = host_data.macro_task_tx();
+        let resources = Self::get_net_resources_mut(agent).unwrap();
+
+        let stream = resources.tcp_streams.get(Rid::from_index(resource_id));
+
+        match stream {
+            Some(stream) => {
+                host_data.spawn_macro_task(async move {
+                    use tokio::io::AsyncWriteExt;
+
+                    match stream.writer.lock().await.write_all(&bytes).await {
+                        Ok(()) => {
+                            let result =
+                                format!("{{\"success\":true,\"bytesWritten\":{}}}", bytes.len());
+                            macro_task_tx
+                                .send(MacroTask::User(RuntimeMacroTask::ResolvePromiseWithString(
+                                    root_value, result,
+                                )))
+                                .unwrap();
+                        }
+                        Err(e) => {
+                            macro_task_tx
+                                .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
+                                    root_value,
+                                    format!("Error writing to TCP stream: {}", e),
+                                )))
+                                .unwrap();
+                        }
+                    }
+                });
+            }
+            None => {
+                host_data.spawn_macro_task(async move {
+                    macro_task_tx
+                        .send(MacroTask::User(RuntimeMacroTask::RejectPromise(
+                            root_value,
+                            format!("Error: TCP stream resource {} not found", resource_id),
+                        )))
+                        .unwrap();
+                });
+            }
+        }
+
+        Ok(Value::Promise(promise_capability.promise()).unbind())
+    }
+
+    /// TCP write (async, binary-safe). Takes a hex string of the exact bytes to write.
+    pub fn internal_tcp_write_async_hex<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let resource_id_binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
+        let data_binding = args.get(1).to_string(agent, gc.reborrow()).unbind()?;
+
+        let resource_id_str = resource_id_binding
+            .as_str(agent)
+            .expect("String is not valid UTF-8");
+        let data_hex = data_binding
+            .as_str(agent)
+            .expect("String is not valid UTF-8");
+
+        let resource_id: u32 = match resource_id_str.parse() {
+            Ok(id) => id,
+            Err(_) => {
+                return Ok(Value::from_string(
+                    agent,
+                    "Error: Invalid resource ID".to_string(),
+                    gc.nogc(),
+                )
+                .unbind());
+            }
+        };
+
+        let bytes = match decode_hex(data_hex) {
+            Ok(b) => b,
+            Err(e) => {
+                return Ok(Value::from_string(agent, format!("Error: {}", e), gc.nogc()).unbind());
+            }
+        };
+
+        Self::write_tcp_bytes(agent, resource_id, bytes, gc)
+    }
+
+    /// TCP write (async, binary-safe) taking a Uint8Array. The bytes are copied before the write
+    /// so GC can't invalidate them.
+    pub fn internal_tcp_write_async_bytes<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let resource_id_binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
+        let resource_id_str = resource_id_binding
+            .as_str(agent)
+            .expect("String is not valid UTF-8");
+
+        let resource_id: u32 = match resource_id_str.parse() {
+            Ok(id) => id,
+            Err(_) => {
+                return Ok(Value::from_string(
+                    agent,
+                    "Error: Invalid resource ID".to_string(),
+                    gc.nogc(),
+                )
+                .unbind());
+            }
+        };
+
+        let bytes = match args.get(1) {
+            Value::Uint8Array(array) => uint8_array_copy_to_vec(agent, array),
+            _ => {
+                return Err(agent
+                    .throw_exception(
+                        ExceptionType::TypeError,
+                        "tcp_write_async_bytes expects a Uint8Array".to_string(),
+                        gc.nogc(),
+                    )
+                    .unbind());
+            }
+        };
+
+        Self::write_tcp_bytes(agent, resource_id, bytes, gc)
     }
 
     /// TCP close operation
@@ -797,6 +1189,10 @@ impl NetExt {
 
             let resources = Self::get_net_resources_mut(agent).unwrap();
             let removed_listener = resources.tcp_listeners.remove(rid);
+            if let Some(listener) = &removed_listener {
+                // Wake any accept still waiting on this listener
+                listener.closed.send_replace(true);
+            }
 
             if removed_listener.is_some() {
                 format!("{{\"success\":true,\"resourceId\":{}}}", resource_id)
@@ -1223,12 +1619,20 @@ impl NetExt {
         let result = {
             let resources = Self::get_net_resources(agent).unwrap();
             match resources.tcp_streams.get(rid) {
-                Some(_stream_resource) => {
-                    // TODO call stream.set_nodelay()
-                    format!(
-                        "{{\"success\":true,\"resourceId\":{},\"nodelay\":{}}}",
-                        resource_id, nodelay
-                    )
+                Some(stream_resource) => {
+                    // try_lock: a write in flight makes this report failure instead of blocking
+                    let applied = match stream_resource.writer.try_lock() {
+                        Ok(writer) => writer.as_ref().set_nodelay(nodelay).is_ok(),
+                        Err(_) => false,
+                    };
+                    if !applied {
+                        "Error: Could not set nodelay on the TCP stream".to_string()
+                    } else {
+                        format!(
+                            "{{\"success\":true,\"resourceId\":{},\"nodelay\":{}}}",
+                            resource_id, nodelay
+                        )
+                    }
                 }
                 None => "Error: TCP stream resource not found".to_string(),
             }

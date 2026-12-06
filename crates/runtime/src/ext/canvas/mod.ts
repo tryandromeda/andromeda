@@ -124,7 +124,7 @@ class DOMMatrixReadOnly {
     ]);
   }
 
-  transformPoint(point: { x: number; y: number }): { x: number; y: number } {
+  transformPoint(point: { x: number; y: number; }): { x: number; y: number; } {
     return {
       x: this.a * point.x + this.c * point.y + this.e,
       y: this.b * point.x + this.d * point.y + this.f,
@@ -186,7 +186,7 @@ class DOMMatrix extends DOMMatrixReadOnly {
 /** Coerce any supported DOMMatrix init form into a canonical 2D-affine struct. */
 function parseMatrixInit(
   init?: number[] | DOMMatrix2DInit | DOMMatrixReadOnly | string,
-): { a: number; b: number; c: number; d: number; e: number; f: number } {
+): { a: number; b: number; c: number; d: number; e: number; f: number; } {
   const identity = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
   if (init === undefined || init === null) return identity;
   if (Array.isArray(init)) {
@@ -265,10 +265,12 @@ function isPath2D(value: unknown): value is Path2D {
 function normalizeRoundRectRadii(
   radii?:
     | number
-    | { x: number; y: number }
-    | Array<number | { x: number; y: number }>,
+    | { x: number; y: number; }
+    | Array<number | { x: number; y: number; }>,
 ): [number, number, number, number] {
-  const coerce = (r: number | { x: number; y: number } | undefined): number => {
+  const coerce = (
+    r: number | { x: number; y: number; } | undefined,
+  ): number => {
     if (r === undefined) return 0;
     if (typeof r === "number") {
       if (!Number.isFinite(r) || r < 0) {
@@ -484,8 +486,8 @@ class Path2D {
     h: number,
     radii?:
       | number
-      | { x: number; y: number }
-      | Array<number | { x: number; y: number }>,
+      | { x: number; y: number; }
+      | Array<number | { x: number; y: number; }>,
   ): void {
     const corners = normalizeRoundRectRadii(radii);
     // Path2D's Rust op accepts an array of radii and handles all four
@@ -524,8 +526,19 @@ class Path2D {
 /**
  * A OffscreenCanvas implementation
  */
+interface CanvasResourceState {
+  disposed: boolean;
+}
+
+function invalidCanvasState(): Error {
+  const error = new Error("The OffscreenCanvas has been disposed");
+  error.name = "InvalidStateError";
+  return error;
+}
+
 class OffscreenCanvas {
   #rid: number;
+  #state: CanvasResourceState = { disposed: false };
   constructor(width: number, height: number) {
     this.#rid = __andromeda__.internal_canvas_create(width, height);
   }
@@ -534,13 +547,23 @@ class OffscreenCanvas {
    * Exposed internally so window extensions can present the canvas texture.
    */
   get rid(): number {
+    if (this.#state.disposed) throw invalidCanvasState();
     return this.#rid;
+  }
+
+  /** Release this canvas and its GPU resources when it is no longer needed. */
+  dispose(): void {
+    if (this.#state.disposed) return;
+    __andromeda__.internal_canvas_dispose(this.#rid);
+    this.#state.disposed = true;
+    this.#rid = -1;
   }
 
   /**
    * Get the width of the canvas.
    */
   getWidth(): number {
+    if (this.#state.disposed) throw invalidCanvasState();
     return __andromeda__.internal_canvas_get_width(this.#rid);
   }
 
@@ -548,6 +571,7 @@ class OffscreenCanvas {
    * Get the height of the canvas.
    */
   getHeight(): number {
+    if (this.#state.disposed) throw invalidCanvasState();
     return __andromeda__.internal_canvas_get_height(this.#rid);
   }
 
@@ -555,8 +579,26 @@ class OffscreenCanvas {
    * Get a drawing context.
    */
   getContext(type: string): CanvasRenderingContext2D | null {
+    if (this.#state.disposed) throw invalidCanvasState();
     if (type === "2d") {
-      return new CanvasRenderingContext2D(this.#rid);
+      const context = new CanvasRenderingContext2D(this.#rid);
+      const state = this.#state;
+      return new Proxy(context, {
+        get(target, property) {
+          if (state.disposed) throw invalidCanvasState();
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ?
+            (...args: unknown[]) => {
+              if (state.disposed) throw invalidCanvasState();
+              return value.apply(target, args);
+            } :
+            value;
+        },
+        set(target, property, value) {
+          if (state.disposed) throw invalidCanvasState();
+          return Reflect.set(target, property, value, target);
+        },
+      });
     }
     return null;
   }
@@ -566,6 +608,7 @@ class OffscreenCanvas {
    * Returns true if rendering was successful, false otherwise.
    */
   render(): boolean {
+    if (this.#state.disposed) throw invalidCanvasState();
     return __andromeda__.internal_canvas_render(this.#rid);
   }
 
@@ -574,42 +617,43 @@ class OffscreenCanvas {
    * Returns true if save was successful, false otherwise.
    */
   saveAsPng(path: string): boolean {
-    return this.render()
-      ? __andromeda__.internal_canvas_save_as_png(this.#rid, path)
-      : false;
+    if (this.#state.disposed) throw invalidCanvasState();
+    return this.render() ?
+      __andromeda__.internal_canvas_save_as_png(this.#rid, path) :
+      false;
   }
 
   /**
    * Encode the canvas as a `Uint8Array` of image bytes.
    */
   toBuffer(type: string = "image/png", quality: number = 0.92): Uint8Array {
-    this.render();
+    if (this.#state.disposed) throw invalidCanvasState();
     const mime = (type ?? "image/png").toLowerCase();
-    let csv: string;
+    let bytes: Uint8Array;
     if (mime === "image/jpeg" || mime === "image/jpg") {
-      const q = Number.isFinite(quality)
-        ? Math.min(1, Math.max(0, quality))
-        : 0.92;
-      csv = __andromeda__.internal_canvas_encode_jpeg(this.#rid, q);
+      const q = Number.isFinite(quality) ?
+        Math.min(1, Math.max(0, quality)) :
+        0.92;
+      bytes = __andromeda__.internal_canvas_encode_jpeg(this.#rid, q);
     } else if (mime === "image/png") {
-      csv = __andromeda__.internal_canvas_encode_png(this.#rid);
+      bytes = __andromeda__.internal_canvas_encode_png(this.#rid);
     } else {
       throw new TypeError(
         `toBuffer: unsupported type "${type}" (only "image/png" and "image/jpeg" are supported).`,
       );
     }
-    return decodeCsvBytes(csv);
+    return bytes;
   }
 
   /**
    * Image encoding for embedding canvas output in a data URL.
    */
   toDataURL(type: string = "image/png", quality: number = 0.92): string {
-    this.render();
+    if (this.#state.disposed) throw invalidCanvasState();
     const mime = (type ?? "image/png").toLowerCase();
-    const q = Number.isFinite(quality)
-      ? Math.min(1, Math.max(0, quality))
-      : 0.92;
+    const q = Number.isFinite(quality) ?
+      Math.min(1, Math.max(0, quality)) :
+      0.92;
     return __andromeda__.internal_canvas_encode_data_url(this.#rid, mime, q);
   }
 
@@ -617,7 +661,7 @@ class OffscreenCanvas {
    * Encode the canvas as a Blob of image bytes.
    * The Promise interface keeps this compatible with the web API.
    */
-  convertToBlob(options?: { type?: string; quality?: number }): Promise<Blob> {
+  convertToBlob(options?: { type?: string; quality?: number; }): Promise<Blob> {
     const type = options?.type ?? "image/png";
     const quality = options?.quality ?? 0.92;
     return new Promise((resolve, reject) => {
@@ -629,21 +673,6 @@ class OffscreenCanvas {
       }
     });
   }
-}
-
-/**
- * Decode the comma-separated-decimal byte string used by the Rust-side
- * encode ops back into a `Uint8Array`.
- */
-function decodeCsvBytes(csv: string): Uint8Array {
-  if (typeof csv !== "string" || csv.length === 0) return new Uint8Array(0);
-  const parts = csv.split(",");
-  const out = new Uint8Array(parts.length);
-  for (let i = 0; i < parts.length; i++) {
-    const n = parseInt(parts[i], 10);
-    out[i] = Number.isNaN(n) ? 0 : n;
-  }
-  return out;
 }
 
 /**
@@ -819,8 +848,9 @@ class CanvasRenderingContext2D {
     for (const n of segments) {
       if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return;
     }
-    const normalized =
-      segments.length % 2 === 1 ? segments.concat(segments) : segments;
+    const normalized = segments.length % 2 === 1 ?
+      segments.concat(segments) :
+      segments;
     __andromeda__.internal_canvas_set_line_dash(
       this.#rid,
       normalized,
@@ -1091,17 +1121,18 @@ class CanvasRenderingContext2D {
     repetition: string | null,
   ): CanvasPattern | null {
     const imageRid =
-      typeof (image as unknown as { __getRid?: () => number }).__getRid ===
-      "function"
-        ? (image as unknown as { __getRid: () => number }).__getRid()
-        : (image["#rid" as keyof ImageBitmap] as number);
+      typeof (image as unknown as { __getRid?: () => number; }).__getRid ===
+          "function" ?
+        (image as unknown as { __getRid: () => number; }).__getRid() :
+        (image["#rid" as keyof ImageBitmap] as number);
     if (typeof imageRid !== "number") {
       return null;
     }
 
     // Normalize repetition parameter
-    const rep =
-      repetition === null || repetition === "" ? "repeat" : repetition;
+    const rep = repetition === null || repetition === "" ?
+      "repeat" :
+      repetition;
 
     // Validate repetition value
     if (!["repeat", "repeat-x", "repeat-y", "no-repeat"].includes(rep)) {
@@ -1227,8 +1258,8 @@ class CanvasRenderingContext2D {
     height: number,
     radii?:
       | number
-      | { x: number; y: number }
-      | Array<number | { x: number; y: number }>,
+      | { x: number; y: number; }
+      | Array<number | { x: number; y: number; }>,
   ): void {
     const [tl, tr, br, bl] = normalizeRoundRectRadii(radii);
     __andromeda__.internal_canvas_round_rect(
@@ -1576,8 +1607,8 @@ class CanvasRenderingContext2D {
     fillRule?: CanvasFillRule,
   ): boolean {
     if (isPath2D(pathOrX)) {
-      const rule =
-        (typeof yOrRule === "string" ? yOrRule : fillRule) || "nonzero";
+      const rule = (typeof yOrRule === "string" ? yOrRule : fillRule) ||
+        "nonzero";
       return __andromeda__.internal_canvas_is_point_in_path(
         (pathOrX as Path2D).getRid(),
         xOrY,
@@ -1629,7 +1660,7 @@ class CanvasRenderingContext2D {
     // coerces to image_rid 0 in Rust -- making every drawImage call
     // sample whichever texture was loaded first. Use the public
     // accessor instead (same fix as createPattern).
-    const imageRid = (image as unknown as { __getRid(): number }).__getRid();
+    const imageRid = (image as unknown as { __getRid(): number; }).__getRid();
 
     if (args.length === 2) {
       // drawImage(image, dx, dy)
@@ -1747,7 +1778,7 @@ class CanvasRenderingContext2D {
     dirtyHeight?: number,
   ): void {
     const imageRid = (
-      imageData as unknown as { __syncAndGetRid(): number }
+      imageData as unknown as { __syncAndGetRid(): number; }
     ).__syncAndGetRid();
     if (dirtyX !== undefined) {
       let dx0 = dirtyX;
@@ -1774,8 +1805,7 @@ class CanvasRenderingContext2D {
       if (dx0 + dw > imageData.width) dw = imageData.width - dx0;
       if (dy0 + dh > imageData.height) dh = imageData.height - dy0;
       if (dw <= 0 || dh <= 0) return;
-      const coversWhole =
-        dx0 === 0 &&
+      const coversWhole = dx0 === 0 &&
         dy0 === 0 &&
         dw === imageData.width &&
         dh === imageData.height;
@@ -1862,13 +1892,13 @@ class CanvasPattern {
 
   #transform:
     | {
-        a: number;
-        b: number;
-        c: number;
-        d: number;
-        e: number;
-        f: number;
-      }
+      a: number;
+      b: number;
+      c: number;
+      d: number;
+      e: number;
+      f: number;
+    }
     | undefined;
 }
 
@@ -1911,7 +1941,9 @@ class ImageData {
       }
       if (data.length !== w * h * 4) {
         throw new DOMException(
-          `ImageData constructor: buffer length ${data.length} does not match width*height*4 = ${w * h * 4}.`,
+          `ImageData constructor: buffer length ${data.length} does not match width*height*4 = ${
+            w * h * 4
+          }.`,
           "InvalidStateError",
         );
       }
@@ -2021,8 +2053,9 @@ function decodeImageDataBytes(
   } catch (_) {
     // Fall through to CSV parsing below.
   }
-  const stripped =
-    raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+  const stripped = raw.startsWith("[") && raw.endsWith("]") ?
+    raw.slice(1, -1) :
+    raw;
   let i = 0;
   for (const piece of stripped.split(",")) {
     if (i >= expectedLength) break;

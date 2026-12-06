@@ -4,3 +4,7 @@ raven.txt
 *.demo.png
 poe_poem.txt
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
+/examples/list-app/public/assets/
+/examples/list-app/public/islands/

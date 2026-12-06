@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 declare namespace __andromeda__ {
+  export function internal_get_exec_path(): string;
+
   /**
    * The `internal_read_text_file` function reads a file from the file system.
    */
@@ -1129,6 +1131,17 @@ declare namespace __andromeda__ {
    */
   export function internal_text_encode(input: string): string;
 
+  export function internal_url_form_parse(query: string): string;
+  export function internal_url_form_serialize(pairs: string): string;
+  export function internal_url_pattern_parse(input: string): string;
+  export function internal_url_pattern_exec(id: number, input: string, test: boolean): string;
+  export function internal_url_pattern_release(id: number): void;
+
+  export function internal_stream_encoding(label: string): string;
+  export function internal_stream_codec_create(kind: string, format: string, fatal: boolean, ignoreBOM: boolean): number;
+  export function internal_stream_codec_process(id: number, input: ArrayBuffer, finish: boolean): [Uint8Array | string, boolean];
+  export function internal_stream_codec_release(id: number): void;
+
   /**
    * The `internal_text_decode` function decodes a byte sequence into a string.
    */
@@ -1299,6 +1312,7 @@ declare namespace __andromeda__ {
    * This follows the HTML specification for navigator.userAgent.
    */
   export function internal_navigator_user_agent(): string;
+  export function internal_get_version(): string;
 
   export function internal_battery_info(): string;
 
@@ -1663,219 +1677,12 @@ declare namespace __andromeda__ {
     lastModified: number,
   ) => string;
 
-  /**
-   * The `internal_readable_stream_create` function creates a new ReadableStream and returns its ID.
-   */
-  export function internal_readable_stream_create(): string;
-
-  /**
-   * The `internal_readable_stream_read` function reads data from a ReadableStream.
-   */
-  export function internal_readable_stream_read(streamId: string): string;
-
-  /**
-   * The `internal_readable_stream_cancel` function cancels a ReadableStream.
-   */
-  export function internal_readable_stream_cancel(streamId: string): string;
-
-  /**
-   * The `internal_readable_stream_close` function closes a ReadableStream.
-   */
-  export function internal_readable_stream_close(streamId: string): string;
-
-  /**
-   * The `internal_readable_stream_enqueue` function enqueues data to a ReadableStream.
-   */
-  export function internal_readable_stream_enqueue(
-    streamId: string,
-    chunk: string,
-  ): string;
-
-  /**
-   * The `internal_writable_stream_create` function creates a new WritableStream and returns its ID.
-   */
-  export function internal_writable_stream_create(): string;
-
-  /**
-   * The `internal_writable_stream_write` function writes data to a WritableStream.
-   */
-  export function internal_writable_stream_write(
-    streamId: string,
-    chunk: string,
-  ): string;
-
-  /**
-   * The `internal_writable_stream_close` function closes a WritableStream.
-   */
-  export function internal_writable_stream_close(streamId: string): string;
-
-  /**
-   * The `internal_writable_stream_abort` function aborts a WritableStream.
-   */
-  export function internal_writable_stream_abort(streamId: string): string;
-
-  /**
-   * The `internal_stream_get_state` function gets the state of a stream.
-   */
-  export function internal_stream_get_state(streamId: string): string;
-
-  /**
-   * The `internal_readable_stream_error` function puts a ReadableStream into an error state.
-   */
-  export function internal_readable_stream_error(
-    streamId: string,
-    error: string,
-  ): string;
-
-  /**
-   * The `internal_readable_stream_lock` function locks a ReadableStream for exclusive reading.
-   */
-  export function internal_readable_stream_lock(streamId: string): string;
-
-  /**
-   * The `internal_readable_stream_unlock` function unlocks a ReadableStream.
-   */
-  export function internal_readable_stream_unlock(streamId: string): string;
-
-  /**
-   * The `internal_readable_stream_tee` function creates two independent branches of a ReadableStream.
-   */
-  export function internal_readable_stream_tee(streamId: string): string;
-
-  /**
-   * The `internal_writable_stream_error` function puts a WritableStream into an error state.
-   */
-  export function internal_writable_stream_error(
-    streamId: string,
-    error: string,
-  ): string;
-
-  /**
-   * The `internal_writable_stream_lock` function locks a WritableStream for exclusive writing.
-   */
-  export function internal_writable_stream_lock(streamId: string): string;
-
-  /**
-   * The `internal_writable_stream_unlock` function unlocks a WritableStream.
-   */
-  export function internal_writable_stream_unlock(streamId: string): string;
-
-  /**
-   * The `internal_stream_set_desired_size` function sets the desired size for a stream.
-   */
-  export function internal_stream_set_desired_size(
-    streamId: string,
-    desiredSize: number,
-  ): string;
-
-  /**
-   * The `internal_stream_get_desired_size` function gets the desired size of a stream.
-   */
-  export function internal_stream_get_desired_size(streamId: string): string;
-
-  /**
-   * The `internal_stream_get_chunk_count` function gets the number of chunks queued in a stream.
-   */
-  export function internal_stream_get_chunk_count(streamId: string): string;
-
-  // ===== BYOB Reader Operations =====
-
-  /**
-   * The `internal_readable_stream_create_byob` function creates a new readable byte stream.
-   */
-  export function internal_readable_stream_create_byob(
-    autoAllocateChunkSize: string,
-  ): string;
-
-  /**
-   * The `internal_readable_stream_byob_reader_read` function reads from a BYOB reader.
-   */
-  export function internal_readable_stream_byob_reader_read(
-    streamId: string,
-    bufferInfo: string,
-  ): string;
-
-  /**
-   * The `internal_readable_stream_pull_into` function performs a pull-into operation for BYOB readers.
-   */
-  export function internal_readable_stream_pull_into(
-    streamId: string,
-    bufferBytes: string,
-    byteOffset: string,
-    byteLength: string,
-  ): string;
-
-  // ===== Transform Stream Operations =====
-
-  /**
-   * The `internal_transform_stream_create` function creates a new transform stream.
-   */
-  export function internal_transform_stream_create(): string;
-
-  /**
-   * The `internal_transform_stream_set_backpressure` function sets backpressure state for a transform stream.
-   */
-  export function internal_transform_stream_set_backpressure(
-    readableStreamId: string,
-    backpressure: string,
-  ): string;
-
-  /**
-   * The `internal_transform_stream_get_backpressure` function gets backpressure state for a transform stream.
-   */
-  export function internal_transform_stream_get_backpressure(
-    readableStreamId: string,
-  ): string;
-
-  // ===== Enhanced Pipe Operations =====
-
-  /**
-   * The `internal_readable_stream_pipe_to` function pipes a readable stream to a writable stream.
-   */
-  export function internal_readable_stream_pipe_to(
-    sourceStreamId: string,
-    destStreamId: string,
-    preventClose: string,
-    preventAbort: string,
-    preventCancel: string,
-  ): string;
-
-  /**
-   * The `internal_readable_stream_pipe_through` function pipes a readable stream through a transform stream.
-   */
-  export function internal_readable_stream_pipe_through(
-    sourceStreamId: string,
-    transformWritableId: string,
-    transformReadableId: string,
-    preventClose: string,
-    preventAbort: string,
-  ): string;
-
-  // ===== ReadableStream.from() support =====
-
-  /**
-   * The `internal_readable_stream_from_iterable` function creates a readable stream from an iterable.
-   */
-  export function internal_readable_stream_from_iterable(
-    iterableInfo: string,
-  ): string;
-
-  // ===== Auto-allocation operations =====
-
-  /**
-   * The `internal_readable_stream_set_auto_allocate_chunk_size` function sets the auto-allocate chunk size for a byte stream.
-   */
-  export function internal_readable_stream_set_auto_allocate_chunk_size(
-    streamId: string,
-    chunkSize: string,
-  ): string;
-
-  /**
-   * The `internal_readable_stream_get_auto_allocate_chunk_size` function gets the auto-allocate chunk size for a byte stream.
-   */
-  export function internal_readable_stream_get_auto_allocate_chunk_size(
-    streamId: string,
-  ): string;
+  export let internal_abort_signal_aborted: (signal: AbortSignal) => boolean;
+  export let internal_abort_signal_reason: (signal: AbortSignal) => unknown;
+  export let internal_abort_signal_add: (signal: AbortSignal, algorithm: () => void) => void;
+  export let internal_abort_signal_remove: (signal: AbortSignal, algorithm: () => void) => void;
+  export function internal_transfer_array_buffer(buffer: ArrayBuffer): ArrayBuffer;
+  export function internal_is_detached_array_buffer(buffer: ArrayBuffer): boolean;
 
   /**
    * The `time_start` function starts a timer with the given label.

@@ -1,4 +1,4 @@
-console.log("🚀 API Server starting...\n");
+console.log("API Server starting...\n");
 
 Andromeda.serve((req) => {
   const url = new URL(req.url);
@@ -136,7 +136,7 @@ Andromeda.serve((req) => {
   );
 });
 
-console.log("✅ API Server running on http://127.0.0.1:8080/");
+console.log("API Server running on http://127.0.0.1:8080/");
 console.log("  curl http://127.0.0.1:8080/");
 console.log("  curl http://127.0.0.1:8080/users");
 console.log("  curl http://127.0.0.1:8080/users/1");

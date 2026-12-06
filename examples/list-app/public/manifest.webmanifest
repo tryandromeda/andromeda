@@ -1,0 +1,20 @@
+{
+  "name": "Lists",
+  "short_name": "Lists",
+  "description": "Discover, fork, and collaboratively curate lists.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#050506",
+  "theme_color": "#050506",
+  "icons": [
+    { "src": "/public/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/public/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/public/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Notifications", "url": "/notifications", "icons": [{ "src": "/public/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "My lists", "url": "/lists", "icons": [{ "src": "/public/icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

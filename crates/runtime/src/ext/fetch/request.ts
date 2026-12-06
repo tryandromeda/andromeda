@@ -7,6 +7,7 @@ const extractBody = (globalThis as any).extractBody;
 const BodyMixin = (globalThis as any).BodyMixin;
 const BODY_SYMBOL = (globalThis as any).BODY_SYMBOL;
 const CONTENT_TYPE_SYMBOL = (globalThis as any).CONTENT_TYPE_SYMBOL;
+const STREAMING_UPLOAD_SYMBOL = (globalThis as any).STREAMING_UPLOAD_SYMBOL;
 
 const Headers = (globalThis as any).Headers;
 const { setHeadersList, setHeadersGuard, getHeadersList } = Headers;
@@ -281,6 +282,23 @@ class Request extends BodyMixin {
     let initBody: any = null;
 
     if (init.body !== undefined && init.body !== null) {
+      // A ReadableStream body requires { duplex: "half" } per the Fetch standard
+      if (
+        typeof ReadableStream !== "undefined" &&
+        init.body instanceof ReadableStream &&
+        init.duplex !== "half"
+      ) {
+        throw new TypeError(
+          "A ReadableStream body requires the 'duplex' member to be 'half'",
+        );
+      }
+      // A raw ReadableStream body is a streaming upload, sent as chunked frames
+      if (
+        typeof ReadableStream !== "undefined" &&
+        init.body instanceof ReadableStream
+      ) {
+        (this as any)[STREAMING_UPLOAD_SYMBOL] = true;
+      }
       const extracted = extractBody(init.body);
       initBody = extracted.body;
       const contentType = extracted.contentType;

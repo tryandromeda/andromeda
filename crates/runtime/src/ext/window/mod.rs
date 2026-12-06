@@ -504,11 +504,12 @@ fn present_color_on_window(
     // Create the surface on first call.
     if data.surface.is_none() {
         let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: data
-                .window
-                .display_handle()
-                .map_err(|e| format!("display_handle: {e}"))?
-                .as_raw(),
+            raw_display_handle: Some(
+                data.window
+                    .display_handle()
+                    .map_err(|e| format!("display_handle: {e}"))?
+                    .as_raw(),
+            ),
             raw_window_handle: data
                 .window
                 .window_handle()
@@ -534,7 +535,7 @@ fn present_color_on_window(
             .formats
             .iter()
             .copied()
-            .find(|f| f.is_srgb())
+            .find(|f| f.has_srgb_suffix())
             .unwrap_or(caps.formats[0]);
         let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
             wgpu::PresentMode::Fifo
@@ -545,6 +546,7 @@ fn present_color_on_window(
         let cfg = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             width,
             height,
             present_mode,
@@ -557,9 +559,11 @@ fn present_color_on_window(
     }
 
     let surface = data.surface.as_ref().unwrap();
-    let frame = surface
-        .get_current_texture()
-        .map_err(|e| format!("get_current_texture: {e}"))?;
+    let frame = match surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(tex)
+        | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+        other => return Err(format!("get_current_texture: {other:?}")),
+    };
     let view = frame
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
@@ -588,11 +592,12 @@ fn present_color_on_window(
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
     }
     data.window.pre_present_notify();
     gpu.queue.submit(std::iter::once(encoder.finish()));
-    frame.present();
+    gpu.queue.present(frame);
     Ok(())
 }
 

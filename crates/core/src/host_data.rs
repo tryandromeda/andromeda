@@ -61,10 +61,13 @@ impl<UserMacroTask> HostData<UserMacroTask> {
     {
         let macro_task_count = self.macro_task_count.clone();
         macro_task_count.fetch_add(1, Ordering::Release);
+        // The count drops exactly once, when the future is dropped (done or aborted).
+        // Don't also decrement in `abort_macro_task`: the counter would wrap.
+        let guard = MacroTaskGuard(macro_task_count);
 
         let task_handle = tokio::spawn(async move {
+            let _guard = guard;
             future.await;
-            macro_task_count.fetch_sub(1, Ordering::Release);
         });
 
         let task_id = TaskId::from_index(self.task_count.fetch_add(1, Ordering::Relaxed));
@@ -80,10 +83,8 @@ impl<UserMacroTask> HostData<UserMacroTask> {
             eprintln!("abort_macro_task: task {} not found", task_id.index());
             return;
         };
+        // Dropping the aborted future releases its count (see spawn_macro_task).
         task.abort();
-
-        // Manually decrease the macro tasks counter as the task was aborted.
-        self.macro_task_count.fetch_sub(1, Ordering::Release);
     }
 
     /// Clear a MacroTask given its [TaskId].
@@ -99,10 +100,8 @@ impl<UserMacroTask> HostData<UserMacroTask> {
         let task = tasks
             .get(&task_id)
             .ok_or_else(|| RuntimeError::task_error(task_id.index(), "Task not found"))?;
+        // Dropping the aborted future releases its count (see spawn_macro_task).
         task.abort();
-
-        // Manually decrease the macro tasks counter as the task was aborted.
-        self.macro_task_count.fetch_sub(1, Ordering::Release);
         Ok(())
     }
 
@@ -113,5 +112,14 @@ impl<UserMacroTask> HostData<UserMacroTask> {
             .remove(&task_id)
             .ok_or_else(|| RuntimeError::task_error(task_id.index(), "Task not found"))?;
         Ok(())
+    }
+}
+
+/// Releases one pending-macro-task count when dropped.
+struct MacroTaskGuard(Arc<AtomicU32>);
+
+impl Drop for MacroTaskGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
     }
 }

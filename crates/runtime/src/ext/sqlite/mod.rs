@@ -157,7 +157,8 @@ impl SqliteExt {
         }
     }
 
-    fn with_database<T, F>(agent: &mut Agent, db_id: u32, operation: F) -> Result<T, Value<'_>>
+    /// Run `operation` against database `db_id`. Errors carry SQLite's own message.
+    fn with_database<T, F>(agent: &mut Agent, db_id: u32, operation: F) -> Result<T, String>
     where
         F: FnOnce(&Connection) -> Result<T, rusqlite::Error>,
     {
@@ -165,11 +166,15 @@ impl SqliteExt {
         let host_data: &HostData<crate::RuntimeMacroTask> = host_data.downcast_ref().unwrap();
 
         let storage = host_data.storage.borrow();
-        let databases = storage.get::<DatabaseMap>().ok_or(Value::Undefined)?;
-        let db = databases.get(&db_id).ok_or(Value::Undefined)?;
+        let databases = storage
+            .get::<DatabaseMap>()
+            .ok_or_else(|| "Database storage is not initialized".to_string())?;
+        let db = databases
+            .get(&db_id)
+            .ok_or_else(|| "Database is closed or does not exist".to_string())?;
 
         let connection = db.connection.lock().unwrap();
-        operation(&connection).map_err(|_| Value::Undefined)
+        operation(&connection).map_err(|e| e.to_string())
     }
 
     // Convert SQLite value to JavaScript value
@@ -562,7 +567,8 @@ impl SqliteExt {
                         ValueRef::Integer(i) => i.to_string(),
                         ValueRef::Real(f) => f.to_string(),
                         ValueRef::Text(s) => {
-                            format!("\"{}\"", String::from_utf8_lossy(s).replace('"', "\\\""))
+                            serde_json::to_string(&String::from_utf8_lossy(s).into_owned())
+                                .unwrap_or_else(|_| "null".to_string())
                         }
                         ValueRef::Blob(b) => format!("\"[Blob: {} bytes]\"", b.len()),
                     };
@@ -601,10 +607,13 @@ impl SqliteExt {
                 let array = Array::from_slice(agent, &js_values, gc.nogc()).unbind();
                 Ok(array.into())
             }
-            Err(_) => {
-                let array = Array::from_slice(agent, &[], gc.nogc()).unbind();
-                Ok(array.into())
-            }
+            Err(message) => Err(agent
+                .throw_exception(
+                    nova_vm::ecmascript::ExceptionType::Error,
+                    message,
+                    gc.nogc(),
+                )
+                .unbind()),
         }
     }
 
@@ -677,7 +686,8 @@ impl SqliteExt {
                         ValueRef::Integer(i) => i.to_string(),
                         ValueRef::Real(f) => f.to_string(),
                         ValueRef::Text(s) => {
-                            format!("\"{}\"", String::from_utf8_lossy(s).replace('"', "\\\""))
+                            serde_json::to_string(&String::from_utf8_lossy(s).into_owned())
+                                .unwrap_or_else(|_| "null".to_string())
                         }
                         ValueRef::Blob(b) => format!("\"[Blob: {} bytes]\"", b.len()),
                     };
@@ -699,7 +709,13 @@ impl SqliteExt {
         }) {
             Ok(Some(json_str)) => Ok(Value::from_string(agent, json_str, gc.nogc()).unbind()),
             Ok(None) => Ok(Value::Undefined.unbind()),
-            Err(_) => Ok(Value::Undefined.unbind()),
+            Err(message) => Err(agent
+                .throw_exception(
+                    nova_vm::ecmascript::ExceptionType::Error,
+                    message,
+                    gc.nogc(),
+                )
+                .unbind()),
         }
     }
 
@@ -769,10 +785,13 @@ impl SqliteExt {
                     format!(r#"{{"changes": {changes}, "lastInsertRowid": {last_insert_rowid}}}"#);
                 Ok(Value::from_string(agent, result_json, gc.nogc()).unbind())
             }
-            Err(_) => {
-                let result_json = r#"{"changes": 0, "lastInsertRowid": 0}"#.to_string();
-                Ok(Value::from_string(agent, result_json, gc.nogc()).unbind())
-            }
+            Err(message) => Err(agent
+                .throw_exception(
+                    nova_vm::ecmascript::ExceptionType::Error,
+                    message,
+                    gc.nogc(),
+                )
+                .unbind()),
         }
     }
 
@@ -890,7 +909,8 @@ impl SqliteExt {
                         ValueRef::Integer(i) => i.to_string(),
                         ValueRef::Real(f) => f.to_string(),
                         ValueRef::Text(s) => {
-                            format!("\"{}\"", String::from_utf8_lossy(s).replace('"', "\\\""))
+                            serde_json::to_string(&String::from_utf8_lossy(s).into_owned())
+                                .unwrap_or_else(|_| "null".to_string())
                         }
                         ValueRef::Blob(b) => format!("\"[Blob: {} bytes]\"", b.len()),
                     };
@@ -927,10 +947,13 @@ impl SqliteExt {
                 let array = Array::from_slice(agent, &js_values, gc.nogc()).unbind();
                 Ok(array.into())
             }
-            Err(_) => {
-                let array = Array::from_slice(agent, &[], gc.nogc()).unbind();
-                Ok(array.into())
-            }
+            Err(message) => Err(agent
+                .throw_exception(
+                    nova_vm::ecmascript::ExceptionType::Error,
+                    message,
+                    gc.nogc(),
+                )
+                .unbind()),
         }
     }
 
