@@ -104,6 +104,9 @@ pub fn present_canvas_on_window(
     let frame = match data.surface.as_ref().unwrap().get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(tex)
         | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+        wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout => {
+            return Ok(());
+        }
         other => return Err(format!("get_current_texture: {other:?}")),
     };
     let view = frame

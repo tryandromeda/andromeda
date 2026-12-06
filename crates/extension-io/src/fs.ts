@@ -519,7 +519,15 @@ const filesystem = {
    * directory needs `{ recursive: true }`.
    */
   removeSync(path: string, options: { recursive?: boolean } = {}): void {
-    fsOpSync("remove", path, options.recursive === true);
+    if (typeof __andromeda__.fs_op_sync === "function") {
+      fsOpSync("remove", path, options.recursive === true);
+      return;
+    }
+    if (options.recursive) {
+      __andromeda__.internal_remove_all(path);
+    } else {
+      __andromeda__.internal_remove(path);
+    }
   },
 
   /**
@@ -533,7 +541,15 @@ const filesystem = {
    * ```
    */
   async remove(path: string, options: { recursive?: boolean } = {}): Promise<void> {
-    await fsOp("remove", path, options.recursive === true);
+    if (typeof __andromeda__.fs_op === "function") {
+      await fsOp("remove", path, options.recursive === true);
+      return;
+    }
+    if (options.recursive) {
+      __andromeda__.internal_remove_all(path);
+    } else {
+      __andromeda__.internal_remove(path);
+    }
   },
 
   /**
@@ -570,7 +586,11 @@ const filesystem = {
 
   /** Renames (moves) a file or directory. */
   renameSync(oldPath: string, newPath: string): void {
-    fsOpSync("rename", oldPath, newPath);
+    if (typeof __andromeda__.fs_op_sync === "function") {
+      fsOpSync("rename", oldPath, newPath);
+      return;
+    }
+    __andromeda__.internal_rename(oldPath, newPath);
   },
 
   /**
@@ -582,7 +602,11 @@ const filesystem = {
    * ```
    */
   async rename(oldPath: string, newPath: string): Promise<void> {
-    await fsOp("rename", oldPath, newPath);
+    if (typeof __andromeda__.fs_op === "function") {
+      await fsOp("rename", oldPath, newPath);
+      return;
+    }
+    __andromeda__.internal_rename(oldPath, newPath);
   },
 
   /**
@@ -687,7 +711,15 @@ const filesystem = {
    * parents (and doesn't fail if it exists); `mode` sets permissions.
    */
   mkdirSync(path: string, options: { recursive?: boolean; mode?: number } = {}): void {
-    fsOpSync("mkdir", path, options.recursive === true, options.mode ?? "");
+    if (typeof __andromeda__.fs_op_sync === "function") {
+      fsOpSync("mkdir", path, options.recursive === true, options.mode ?? "");
+      return;
+    }
+    if (options.recursive) {
+      __andromeda__.internal_mk_dir_all(path);
+    } else {
+      __andromeda__.internal_mk_dir(path);
+    }
   },
 
   /**
@@ -700,7 +732,15 @@ const filesystem = {
    * ```
    */
   async mkdir(path: string, options: { recursive?: boolean; mode?: number } = {}): Promise<void> {
-    await fsOp("mkdir", path, options.recursive === true, options.mode ?? "");
+    if (typeof __andromeda__.fs_op === "function") {
+      await fsOp("mkdir", path, options.recursive === true, options.mode ?? "");
+      return;
+    }
+    if (options.recursive) {
+      __andromeda__.internal_mk_dir_all(path);
+    } else {
+      __andromeda__.internal_mk_dir(path);
+    }
   },
 
   /** A directory's entries. */

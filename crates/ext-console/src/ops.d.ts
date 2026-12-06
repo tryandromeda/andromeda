@@ -14,6 +14,11 @@ declare namespace __andromeda__ {
   export function internal_print_err(message: string): void;
 
   /**
+   * Reads a single line from stdin, returning null on EOF.
+   */
+  export function internal_read_line(): string | null;
+
+  /**
    * The `clear_console` function clears the console.
    */
   export function clear_console(): void;

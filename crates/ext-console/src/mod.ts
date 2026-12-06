@@ -819,3 +819,33 @@ const andromedaConsole = {
 };
 
 globalThis.console = andromedaConsole;
+
+function prompt(message = "Prompt", defaultValue?: string): string | null {
+  const suffix = defaultValue !== undefined ? ` [${defaultValue}] ` : " ";
+  __andromeda__.internal_print(`${String(message)}${suffix}`);
+  const line = __andromeda__.internal_read_line();
+  if (line === null) {
+    return defaultValue !== undefined ? String(defaultValue) : null;
+  }
+  if (line === "" && defaultValue !== undefined) {
+    return String(defaultValue);
+  }
+  return line;
+}
+
+function confirm(message = "Confirm"): boolean {
+  __andromeda__.internal_print(`${String(message)} [y/N] `);
+  const line = __andromeda__.internal_read_line();
+  if (line === null) return false;
+  const normalized = line.trim().toLowerCase();
+  return normalized === "y" || normalized === "yes";
+}
+
+function alert(message = "Alert"): void {
+  __andromeda__.internal_print(`${String(message)} [Enter] `);
+  __andromeda__.internal_read_line();
+}
+
+(globalThis as Record<string, unknown>).prompt = prompt;
+(globalThis as Record<string, unknown>).confirm = confirm;
+(globalThis as Record<string, unknown>).alert = alert;

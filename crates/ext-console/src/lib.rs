@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::collections::HashMap;
-use std::io::{Write, stderr, stdout};
+use std::io::{Write, stderr, stdin, stdout};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use andromeda_core::{Extension, ExtensionHostData, ExtensionOp, OpsStorage, RuntimeError};
@@ -39,6 +39,7 @@ impl ConsoleExt {
             ops: vec![
                 ExtensionOp::new("internal_print", Self::internal_print, 1, false),
                 ExtensionOp::new("internal_print_err", Self::internal_print_err, 1, false),
+                ExtensionOp::new("internal_read_line", Self::internal_read_line, 0, false),
                 ExtensionOp::new("time_start", Self::time_start, 1, false),
                 ExtensionOp::new("time_log", Self::time_log, 2, false),
                 ExtensionOp::new("time_end", Self::time_end, 1, false),
@@ -106,6 +107,23 @@ impl ConsoleExt {
             report_console_error(agent, error);
         }
         Ok(Value::Undefined)
+    }
+
+    /// Reads a single line from stdin, returning null on EOF or error.
+    fn internal_read_line<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        _args: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let mut input = String::new();
+        match stdin().read_line(&mut input) {
+            Ok(0) | Err(_) => Ok(Value::Null),
+            Ok(_) => {
+                let line = input.trim_end_matches(&['\r', '\n'][..]).to_string();
+                Ok(Value::from_string(agent, line, gc.nogc()).unbind())
+            }
+        }
     }
 
     /// Start a timer with the given label
