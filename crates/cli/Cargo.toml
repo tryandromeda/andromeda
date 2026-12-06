@@ -9,7 +9,7 @@ repository.workspace = true
 readme = "../../README.md"
 
 [features]
-default = ["serve"]
+default = ["canvas", "crypto", "jsx", "serve", "storage", "virtualfs", "window"]
 hotpath = [
     "hotpath/hotpath",
     "andromeda-core/hotpath",
