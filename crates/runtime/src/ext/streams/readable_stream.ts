@@ -695,9 +695,9 @@ class ReadableStreamBYOBReader {
 }
 class ReadableStream<R = any> {
   constructor(underlyingSource: any = undefined, strategy: any = undefined) {
-    const strat = dictionary(strategy);
-    const hwm = strat.highWaterMark;
-    const size = method(strat, "size");
+    const strategyOptions = dictionary(strategy);
+    const hwm = strategyOptions.highWaterMark;
+    const size = method(strategyOptions, "size");
     if (underlyingSource === null) {
       throw new TypeError("Underlying source cannot be null");
     }

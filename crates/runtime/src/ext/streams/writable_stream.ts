@@ -288,9 +288,9 @@ class WritableStreamDefaultWriter<W = any> {
 }
 class WritableStream<W = any> {
   constructor(underlyingSink: any = undefined, strategy: any = undefined) {
-    const strat = dictionary(strategy);
-    const hwm = strat.highWaterMark;
-    const size = method(strat, "size");
+    const strategyOptions = dictionary(strategy);
+    const hwm = strategyOptions.highWaterMark;
+    const size = method(strategyOptions, "size");
     const sink = dictionary(underlyingSink);
     const abort = method(sink, "abort");
     const close = method(sink, "close");
