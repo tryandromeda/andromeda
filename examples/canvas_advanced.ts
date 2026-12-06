@@ -1,3 +1,5 @@
+import { writeFile } from "andromeda:fs";
+
 const W = 900;
 const H = 600;
 const canvas = new OffscreenCanvas(W, H);
@@ -117,5 +119,5 @@ const bytes = new Uint8Array(binary.length);
 for (let i = 0; i < binary.length; i++) {
   bytes[i] = binary.charCodeAt(i);
 }
-await Andromeda.writeFile("canvas_advanced.demo.png", bytes);
+await writeFile("canvas_advanced.demo.png", bytes);
 console.log(`Wrote ${bytes.length} bytes to canvas_advanced.demo.png`);

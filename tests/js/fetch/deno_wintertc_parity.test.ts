@@ -2,6 +2,12 @@
 // blob URLs, file URLs, about:blank, cache invalidation, 307 body preservation, and HTTP_PROXY/NO_PROXY.
 
 // 1. about:blank
+import { removeSync, writeTextFileSync } from "andromeda:fs";
+import { env, exit } from "andromeda:process";
+import { listen } from "andromeda:sockets";
+import { serve } from "andromeda:http";
+import { sleep } from "andromeda:time";
+
 const blankRes = await fetch("about:blank");
 if (blankRes.status !== 200 || (await blankRes.text()) !== "") {
   throw new Error(`about:blank failed: ${blankRes.status}`);
@@ -30,10 +36,10 @@ console.log("BLOB_URL OK");
 
 // 3. file:// URL
 const tmpFile = `/tmp/andromeda-fetch-file-${Date.now()}.json`;
-Andromeda.writeTextFileSync(tmpFile, JSON.stringify({ ok: true }));
+writeTextFileSync(tmpFile, JSON.stringify({ ok: true }));
 const fileRes = await fetch(`file://${tmpFile}`);
 const fileJson = await fileRes.json() as { ok: boolean };
-Andromeda.removeSync(tmpFile);
+removeSync(tmpFile);
 if (
   fileRes.status !== 200 ||
   fileRes.headers.get("content-type") !== "application/json" ||
@@ -46,7 +52,7 @@ console.log("FILE_URL OK");
 // 4. Cache invalidation on unsafe methods + 307 redirect preserving POST body.
 const SERVER_PORT = 18160;
 let version = 1;
-Andromeda.serve(async (req) => {
+serve(async (req) => {
   const url = new URL(req.url);
   if (url.pathname === "/item" && req.method === "GET") {
     return new Response(`v${version}`, {
@@ -78,7 +84,7 @@ Andromeda.serve(async (req) => {
   return new Response("not found", { status: 404 });
 }, { hostname: "127.0.0.1", port: SERVER_PORT });
 
-await Andromeda.sleep(150);
+await sleep(150);
 
 const g1 = await (await fetch(`http://127.0.0.1:${SERVER_PORT}/item`)).text();
 version = 2; // Mutate server without POST; cached GET must still return v1.
@@ -114,7 +120,7 @@ if (r308.status !== 200 || r308Text !== "put:keep-put-payload") {
 console.log("REDIRECT_307_308_BODY OK");
 
 // 5. HTTP_PROXY + Proxy-Authorization + NO_PROXY
-const proxyListener = Andromeda.listen({ hostname: "127.0.0.1", port: 0 });
+const proxyListener = listen({ hostname: "127.0.0.1", port: 0 });
 const proxyPort = proxyListener.addr.transport === "tcp" ? proxyListener.addr.port : 0;
 let seenProxyRequestLine = "";
 let seenProxyAuth = "";
@@ -147,8 +153,8 @@ const dec = new TextDecoder();
   }
 })().catch(() => {});
 
-Andromeda.env.set("HTTP_PROXY", `http://alice:secret@127.0.0.1:${proxyPort}`);
-Andromeda.env.set("NO_PROXY", "127.0.0.1");
+env.set("HTTP_PROXY", `http://alice:secret@127.0.0.1:${proxyPort}`);
+env.set("NO_PROXY", "127.0.0.1");
 
 // 127.0.0.1 is in NO_PROXY, so it bypasses the proxy.
 const directRes = await fetch(`http://127.0.0.1:${SERVER_PORT}/item`, { cache: "no-store" });
@@ -171,4 +177,4 @@ if (
 proxyListener.close();
 console.log("HTTP_PROXY_AND_NO_PROXY OK");
 console.log("FETCH_PARITY_TEST_OK");
-Andromeda.exit(0);
+exit(0);

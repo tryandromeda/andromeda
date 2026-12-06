@@ -214,6 +214,7 @@ impl CacheStorageExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "cacheStorage",
             ops: vec![
                 // CacheStorage methods

@@ -1,3 +1,5 @@
+import { exit } from "andromeda:process";
+
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
@@ -180,7 +182,7 @@ const tests: [string, () => Promise<void>][] = [
 ];
 
 let failures = 0;
-const deadline = setTimeout(() => Andromeda.exit(1), 10000);
+const deadline = setTimeout(() => exit(1), 10000);
 try {
   for (const [name, test] of tests) {
     try {

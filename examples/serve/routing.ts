@@ -1,9 +1,11 @@
 // Advanced routing example
 // Pattern matching and multiple HTTP methods
 
+import { serve } from "andromeda:http";
+
 console.log("Starting routing server...\n");
 
-Andromeda.serve((req) => {
+serve((req) => {
   const url = new URL(req.url);
   const path = url.pathname;
   const method = req.method;

@@ -2,6 +2,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import {
+  existsSync,
+  mkdirSync,
+  readDirSync,
+  readFileSync,
+  readTextFileSync,
+  realPathSync,
+  removeSync,
+  writeTextFileSync,
+} from "andromeda:fs";
+import { args as hostArgs, env, execPath, exit } from "andromeda:process";
+import { Command } from "andromeda:command";
+
 type Result = {
   file: string;
   status: number | string;
@@ -10,14 +23,14 @@ type Result = {
   failures: { name: string; status: number; message: string }[];
 };
 
-const args = Andromeda.args;
+const args = hostArgs;
 if (!args[0]) {
   console.error(
     "Usage: andromeda run tests/run_streams_wpt.ts WPT_ROOT [FILTER] [--structured-clone-detach]",
   );
-  Andromeda.exit(1);
+  exit(1);
 }
-const root = Andromeda.realPathSync(args[0]).replace(/\\/g, "/").replace(
+const root = realPathSync(args[0]).replace(/\\/g, "/").replace(
   /\/$/,
   "",
 );
@@ -45,18 +58,18 @@ function adaptCodecFixture(source: string): string {
   return source;
 }
 const temporary =
-  (Andromeda.env.get("TMPDIR") ?? Andromeda.env.get("TEMP") ?? ".") +
+  (env.get("TMPDIR") ?? env.get("TEMP") ?? ".") +
   "/andromeda-streams-wpt-" + crypto.randomUUID();
-Andromeda.mkdirSync(temporary);
+mkdirSync(temporary);
 
 function files(directory: string): string[] {
-  return Andromeda.readDirSync(directory).flatMap((entry) => {
+  return readDirSync(directory).flatMap((entry) => {
     const path = directory + "/" + entry.name;
     return entry.isDirectory ? files(path) : [path];
   });
 }
 
-let harness = Andromeda.readTextFileSync(root + "/resources/testharness.js");
+let harness = readTextFileSync(root + "/resources/testharness.js");
 const start = harness.indexOf(
   "    function sanitize_unpaired_surrogates(str) {",
 );
@@ -84,7 +97,7 @@ function sanitize_unpaired_surrogates(str) {
 harness = harness.replace("(?:{(.*)}", "(?:\\{(.*)\\}");
 
 async function run(file: string, index: number): Promise<Result> {
-  let content = adaptCodecFixture(Andromeda.readTextFileSync(file));
+  let content = adaptCodecFixture(readTextFileSync(file));
   const relative = file.slice(root.length + 1);
   if (
     cloneDetach &&
@@ -112,7 +125,7 @@ if (typeof Blob.prototype.bytes !== "function") {
 const nativeFixtureFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   if (typeof input === "string" && input.startsWith("/media/")) {
-    return Promise.resolve(new Response(Andromeda.readFileSync(${
+    return Promise.resolve(new Response(readFileSync(${
       JSON.stringify(root)
     } + input)));
   }
@@ -128,8 +141,8 @@ globalThis.fetch = (input, init) => {
     const path = new URL(input, ${JSON.stringify("file://" + file)}).pathname;
     if (path.startsWith(${
       JSON.stringify(root + "/")
-    }) && Andromeda.existsSync(path)) {
-      const bytes = Andromeda.readFileSync(path);
+    }) && existsSync(path)) {
+      const bytes = readFileSync(path);
       const response = new Response(bytes);
       if (path.endsWith("/urlpatterntestdata.json")) {
         response.json = async () => Function("return (" + new TextDecoder().decode(bytes) + ");")();
@@ -152,7 +165,7 @@ globalThis.fetch = (input, init) => {
       const path = source.startsWith("/")
         ? root + source
         : new URL(source, "file://" + file).pathname;
-      return adaptCodecFixture(Andromeda.readTextFileSync(path));
+      return adaptCodecFixture(readTextFileSync(path));
     }).join("\n");
     // These fixtures exercise local transfers through an asynchronous message adapter.
     fixtureAdapter = `
@@ -180,7 +193,7 @@ globalThis.postMessage = (value, _origin, transfer) => {
         : new URL(script, "file://" + file);
       let path = decodeURIComponent(url.pathname);
       if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
-      return adaptCodecFixture(Andromeda.readTextFileSync(path));
+      return adaptCodecFixture(readTextFileSync(path));
     },
   ).join("\n");
   const script = temporary + "/" + index + ".js";
@@ -189,7 +202,7 @@ var self = globalThis;
 var location = { search: "", href: ${JSON.stringify("file://" + file)} };
 ${harness}
 setup({ explicit_done: true, output: false });
-const deadline = setTimeout(() => { console.error("WPT timed out"); Andromeda.exit(124); }, 10000);
+const deadline = setTimeout(() => { console.error("WPT timed out"); exit(124); }, 10000);
 add_completion_callback((tests, status) => {
   clearTimeout(deadline);
   const result = {
@@ -199,15 +212,15 @@ add_completion_callback((tests, status) => {
     failures: tests.filter(test => test.status !== 0).map(test => ({ name: test.name, status: test.status, message: test.message }))
   };
   console.log("WPT_RESULT " + JSON.stringify(result));
-  Andromeda.exit(status.status || result.failures.length ? 1 : 0);
+  exit(status.status || result.failures.length ? 1 : 0);
 });
 ${fixtureAdapter}
 ${helpers}
 ${content}
 done();
 `;
-  Andromeda.writeTextFileSync(script, source);
-  const child = new Andromeda.Command(Andromeda.execPath(), {
+  writeTextFileSync(script, source);
+  const child = new Command(execPath(), {
     args: ["run", script],
     stdout: "piped",
     stderr: "piped",
@@ -238,7 +251,7 @@ done();
     return result;
   } finally {
     clearTimeout(deadline);
-    Andromeda.removeSync(script);
+    removeSync(script);
   }
 }
 
@@ -248,7 +261,7 @@ const suiteFiles = [
   "compression",
   ...(urlFixtures ? ["url", "urlpattern"] : []),
 ]
-  .filter((suite) => Andromeda.existsSync(root + "/" + suite))
+  .filter((suite) => existsSync(root + "/" + suite))
   .flatMap((suite) => files(root + "/" + suite));
 const selected = suiteFiles.filter((file) => {
   const relative = file.slice(root.length + 1);
@@ -290,7 +303,7 @@ try {
     ? 1
     : 0;
 } finally {
-  Andromeda.removeSync(temporary, { recursive: true });
+  removeSync(temporary, { recursive: true });
 }
 
-Andromeda.exit(exitCode);
+exit(exitCode);

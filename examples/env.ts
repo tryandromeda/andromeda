@@ -1,4 +1,6 @@
-console.log(Andromeda.env.set("HI", "Hello, World!"));
-console.log(Andromeda.env.get("HI"));
-console.log(Andromeda.env.remove("HI"));
-console.log(Andromeda.env.get("HI"));
+import { env } from "andromeda:process";
+
+console.log(env.set("HI", "Hello, World!"));
+console.log(env.get("HI"));
+console.log(env.remove("HI"));
+console.log(env.get("HI"));

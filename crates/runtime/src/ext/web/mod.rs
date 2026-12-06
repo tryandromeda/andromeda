@@ -24,6 +24,7 @@ impl WebExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "web",
             ops: vec![
                 ExtensionOp::new(
@@ -38,8 +39,8 @@ impl WebExt {
                     1,
                     false,
                 ),
-                ExtensionOp::new("internal_btoa", Self::internal_btoa, 1, false),
-                ExtensionOp::new("internal_atob", Self::internal_atob, 1, false),
+                ExtensionOp::new("btoa", Self::internal_btoa, 1, true),
+                ExtensionOp::new("atob", Self::internal_atob, 1, true),
                 ExtensionOp::new("internal_text_encode", Self::internal_text_encode, 1, false),
                 ExtensionOp::new("internal_text_decode", Self::internal_text_decode, 3, false),
                 ExtensionOp::new(

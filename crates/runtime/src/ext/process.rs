@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use andromeda_core::{
-    ErrorReporter, Extension, ExtensionOp, HostData, MacroTask, OpsStorage, RuntimeError, TaskId,
+    ErrorReporter, Extension, ExtensionModule, ExtensionOp, HostData, MacroTask, OpsStorage,
+    RuntimeError, TaskId,
 };
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, Array, JsResult, Value},
@@ -18,16 +19,8 @@ use signal_hook::consts::{SIGBREAK, SIGINT};
 
 use crate::RuntimeMacroTask;
 
-/// The script's arguments (everything after its path), set by the CLI.
-static SCRIPT_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-
-/// Record the script's arguments for `Andromeda.args`. Only the first call counts.
-pub fn set_script_args(args: Vec<String>) {
-    let _ = SCRIPT_ARGS.set(args);
-}
-
-#[derive(Default)]
 struct ProcessExtResources {
+    args: Vec<String>,
     handlers: HashMap<i32, SignalHandler>,
 }
 
@@ -67,15 +60,21 @@ pub struct ProcessExt;
 #[hotpath::measure_all]
 impl ProcessExt {
     pub fn new_extension() -> Extension {
+        Self::with_args(vec![])
+    }
+
+    pub fn with_args(args: Vec<String>) -> Extension {
         Extension {
+            modules: const {
+                &[ExtensionModule::new(
+                    "andromeda:process",
+                    include_str!("./process.ts"),
+                )]
+            },
             name: "process",
             ops: vec![
-                ExtensionOp::new(
-                    "internal_get_cli_args",
-                    Self::internal_get_cli_args,
-                    0,
-                    false,
-                ),
+                ExtensionOp::new("internal_exit", Self::internal_exit, 1, false),
+                ExtensionOp::new("internal_get_args", Self::internal_get_args, 0, false),
                 ExtensionOp::new("internal_get_version", Self::internal_get_version, 0, false),
                 ExtensionOp::new(
                     "internal_get_exec_path",
@@ -106,11 +105,24 @@ impl ProcessExt {
                     false,
                 ),
             ],
-            storage: Some(Box::new(|storage: &mut OpsStorage| {
-                storage.insert(ProcessExtResources::default());
+            storage: Some(Box::new(move |storage: &mut OpsStorage| {
+                storage.insert(ProcessExtResources {
+                    args,
+                    handlers: HashMap::new(),
+                });
             })),
             files: vec![],
         }
+    }
+
+    /// Exit the process with the given exit code.
+    fn internal_exit<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        args: ArgumentsList,
+        mut gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        std::process::exit(args[0].to_int32(agent, gc.reborrow()).unbind()?);
     }
 
     fn internal_get_version<'gc>(
@@ -123,23 +135,25 @@ impl ProcessExt {
         Ok(Value::from_string(agent, env!("CARGO_PKG_VERSION").to_string(), gc).unbind())
     }
 
-    fn internal_get_cli_args<'gc>(
+    fn internal_get_args<'gc>(
         agent: &mut Agent,
         _this: Value,
         _: ArgumentsList,
         gc: GcScope<'gc, '_>,
     ) -> JsResult<'gc, Value<'gc>> {
-        // Without the CLI (compiled executable, embedder) use the process args.
-        let args = SCRIPT_ARGS
-            .get()
-            .cloned()
-            .unwrap_or_else(|| env::args().skip(1).collect::<Vec<String>>());
-        let args = args.iter().map(|s| s.as_str()).collect::<Vec<&str>>();
+        let host_data = agent
+            .get_host_data()
+            .downcast_ref::<HostData<RuntimeMacroTask>>()
+            .expect("the process extension requires runtime host data");
+        let args = host_data
+            .storage
+            .borrow()
+            .get::<ProcessExtResources>()
+            .map(|resources| resources.args.clone())
+            .unwrap_or_default();
         let args = args
-            .iter()
-            .map(|s| {
-                nova_vm::ecmascript::String::from_string(agent, s.to_string(), gc.nogc()).into()
-            })
+            .into_iter()
+            .map(|argument| Value::from_string(agent, argument, gc.nogc()))
             .collect::<Vec<_>>();
 
         Ok(Array::from_slice(agent, args.as_slice(), gc.nogc())

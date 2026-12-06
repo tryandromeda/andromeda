@@ -1,9 +1,14 @@
 // Tests for HTTP/1.1 keep-alive, chunked request decoding, HEAD responses, and chunked ReadableStream responses.
 
+import { exit } from "andromeda:process";
+import { connectConnection } from "andromeda:sockets";
+import { serve } from "andromeda:http";
+import { sleep } from "andromeda:time";
+
 const PORT = 18202;
 let counter = 0;
 
-Andromeda.serve(async (req) => {
+serve(async (req) => {
   const url = new URL(req.url);
   if (url.pathname === "/count") {
     return new Response(`hit-${++counter}`);
@@ -21,7 +26,7 @@ Andromeda.serve(async (req) => {
           controller.close();
           return;
         }
-        if (idx > 0) await Andromeda.sleep(10);
+        if (idx > 0) await sleep(10);
         controller.enqueue(enc.encode(events[idx++]));
       },
     });
@@ -32,13 +37,13 @@ Andromeda.serve(async (req) => {
   return new Response("not found", { status: 404 });
 }, { hostname: "127.0.0.1", port: PORT });
 
-await Andromeda.sleep(150);
+await sleep(150);
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 // 1. Multiple requests over one keep-alive TCP socket, including HEAD and chunked POST.
-const conn = await Andromeda.connect({ hostname: "127.0.0.1", port: PORT });
+const conn = await connectConnection({ hostname: "127.0.0.1", port: PORT });
 
 await conn.write(enc.encode("GET /count HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n"));
 const b1 = new Uint8Array(4096);
@@ -83,4 +88,4 @@ if (
 }
 
 console.log("keepalive_chunked.test: all checks passed");
-Andromeda.exit(0);
+exit(0);

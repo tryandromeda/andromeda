@@ -5,11 +5,13 @@
 //   FIXTURE_PORT=8799 andromeda run tests/js/fetch/server_binary_echo.test.ts  # terminal 2
 //
 // A non-UTF-8 body POSTed to /echo-body must come back byte for byte.
+import { env } from "andromeda:process";
+
 function assert(cond: boolean, msg: string) {
   if (!cond) throw new Error(`server_binary_echo.test: ${msg}`);
 }
 
-const PORT = Andromeda.env.get("FIXTURE_PORT") ?? "8799";
+const PORT = env.get("FIXTURE_PORT") ?? "8799";
 
 // Every byte value 0x00..0xFF.
 const payload = new Uint8Array(256);

@@ -14,7 +14,8 @@ use std::{
 };
 
 use andromeda_core::{
-    Extension, ExtensionOp, HostData, MacroTask, OpsStorage, Rid, SyncResourceTable,
+    Extension, ExtensionModule, ExtensionOp, HostData, MacroTask, OpsStorage, Rid,
+    SyncResourceTable,
 };
 use nova_vm::{
     ecmascript::{
@@ -423,6 +424,12 @@ pub struct FsExt;
 impl FsExt {
     pub fn new_extension() -> Extension {
         Extension {
+            modules: const {
+                &[
+                    ExtensionModule::new("andromeda:fs", include_str!("./fs.ts")),
+                    crate::ext::io_error::IO_MODULE,
+                ]
+            },
             name: "fs",
             ops: vec![
                 ExtensionOp::new("fs_op", Self::fs_op, 5, false),

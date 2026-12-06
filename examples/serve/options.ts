@@ -1,10 +1,12 @@
-// Andromeda.serve with various options
+// serve with various options
 // Demonstrates how to use ServeOptions to configure the server
+
+import { serve } from "andromeda:http";
 
 console.log("Starting server with custom options...\n");
 
 console.log("Example 1: Using custom port and hostname");
-Andromeda.serve({
+serve({
   port: 3000,
   hostname: "0.0.0.0",
   handler: (req) => {

@@ -5,12 +5,11 @@
 use crate::config::{AndromedaConfig, ConfigManager};
 use crate::error::{CliResult, read_file_with_context};
 use crate::loader::demo_module_loader;
+use crate::profile;
 use andromeda_core::{
     ErrorReporter, HostData, ImportMap, Runtime, RuntimeConfig, RuntimeError, RuntimeFile,
 };
-use andromeda_runtime::{
-    recommended_builtins, recommended_eventloop_handler, recommended_extensions,
-};
+use andromeda_runtime::dispatch_runtime_task;
 
 /// Run a single Andromeda file
 ///
@@ -19,7 +18,7 @@ use andromeda_runtime::{
 #[allow(clippy::result_large_err)]
 #[hotpath::measure]
 pub fn run(verbose: bool, no_strict: bool, files: Vec<RuntimeFile>) -> CliResult<()> {
-    run_with_reload(verbose, no_strict, files, false)
+    run_with_reload(verbose, no_strict, files, false, vec![])
 }
 
 #[allow(clippy::result_large_err)]
@@ -29,6 +28,7 @@ pub fn run_with_reload(
     no_strict: bool,
     files: Vec<RuntimeFile>,
     reload: bool,
+    args: Vec<String>,
 ) -> CliResult<()> {
     // Load the nearest config at or above the first file's folder.
     // Import map paths are relative to the config file.
@@ -110,13 +110,13 @@ pub fn run_with_reload(
             no_strict: effective_no_strict,
             files: filtered_files,
             verbose: effective_verbose,
-            extensions: recommended_extensions(),
-            builtins: recommended_builtins(),
-            eventloop_handler: recommended_eventloop_handler,
+            extensions: profile::extensions(args, reload),
+            builtins: vec![],
+            eventloop_handler: dispatch_runtime_task,
             macro_task_rx,
             import_map,
             module_loader: Some(demo_module_loader(reload)),
-            pre_tick_hook: andromeda_runtime::recommended_pre_tick_hook(),
+            pre_tick_hook: profile::pre_tick_hook(),
             jsx_import_source: config.runtime.jsx_import_source.clone(),
         },
         host_data,

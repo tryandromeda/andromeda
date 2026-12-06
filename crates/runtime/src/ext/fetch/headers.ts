@@ -255,7 +255,7 @@ function isForbiddenResponseHeader(name: string): boolean {
 
 // Whether a set/append/delete under the given guard is a silent no-op per spec.
 // The no-cors safelist and the response guard's Set-Cookie check aren't enforced on a server,
-// since `Andromeda.serve` handlers need to set cookies. isForbiddenResponseHeader is kept for reference.
+// since HTTP server handlers need to set cookies. isForbiddenResponseHeader is kept for reference.
 function isHeaderMutationForbidden(
   guard: HeadersGuard,
   name: string,

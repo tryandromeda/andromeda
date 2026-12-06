@@ -1,3 +1,5 @@
+import { Window, createWindow } from "andromeda:window";
+
 const COLS = 16;
 const ROWS = 16;
 const MINES = 40;
@@ -167,7 +169,7 @@ function initialState(best: number): GameState {
   };
 }
 
-const win = Andromeda.createWindow({
+const win = createWindow({
   title: "Andromeda Minesweeper",
   width: WIDTH,
   height: HEIGHT,
@@ -606,7 +608,7 @@ function render() {
   drawHint();
 }
 
-await Andromeda.Window.mainloop(() => {
+await Window.mainloop(() => {
   render();
   win.presentCanvas(canvas);
 });

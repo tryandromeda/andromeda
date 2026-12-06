@@ -2,15 +2,82 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::HashMap;
+
 use nova_vm::{
     ecmascript::{
         Agent, Behaviour, BuiltinFunctionArgs, HostDefined, InternalMethods, Object,
-        PropertyDescriptor, PropertyKey, RegularFn, Value, create_builtin_function, parse_module,
+        OrdinaryObject, PropertyDescriptor, PropertyKey, RegularFn, Value, create_builtin_function,
+        parse_module,
     },
-    engine::{Bindable, GcScope},
+    engine::{Bindable, GcScope, Global, Scopable},
 };
 
-use crate::{HostData, OpsStorage, RuntimeError, exit_with_parse_errors, print_enhanced_error};
+use crate::{
+    HostData, ModuleLoader, ModuleResult, OpsStorage, RuntimeError, exit_with_parse_errors,
+    print_enhanced_error,
+};
+
+#[derive(Clone, Copy)]
+pub struct ExtensionModule {
+    pub specifier: &'static str,
+    pub source: &'static str,
+}
+
+impl ExtensionModule {
+    pub const fn new(specifier: &'static str, source: &'static str) -> Self {
+        Self { specifier, source }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ExtensionModuleLoader(HashMap<&'static str, Option<&'static str>>);
+
+impl ExtensionModuleLoader {
+    pub(crate) fn new(extensions: &[Extension]) -> Self {
+        let mut sources = HashMap::new();
+        for module in extensions.iter().flat_map(|extension| extension.modules) {
+            sources
+                .entry(module.specifier)
+                .and_modify(|source| {
+                    if *source != Some(module.source) {
+                        *source = None;
+                    }
+                })
+                .or_insert(Some(module.source));
+        }
+        Self(sources)
+    }
+}
+
+impl ModuleLoader for ExtensionModuleLoader {
+    fn load_module(&self, specifier: &str) -> ModuleResult<String> {
+        match self.0.get(specifier) {
+            Some(Some(source)) => Ok((*source).to_owned()),
+            Some(None) => Err(RuntimeError::module_resolution_error(format!(
+                "Conflicting extension modules for {specifier}"
+            ))
+            .boxed()),
+            None => Err(RuntimeError::module_not_found(specifier).boxed()),
+        }
+    }
+
+    fn resolve_specifier(&self, specifier: &str, _base: Option<&str>) -> ModuleResult<String> {
+        if self.module_exists(specifier) {
+            Ok(specifier.to_owned())
+        } else {
+            Err(RuntimeError::module_not_found(specifier).boxed())
+        }
+    }
+
+    fn module_exists(&self, specifier: &str) -> bool {
+        self.0.contains_key(specifier)
+    }
+
+    fn supported_extensions(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+}
 
 pub type ExtensionStorageInit = Box<dyn FnOnce(&mut OpsStorage)>;
 
@@ -45,11 +112,47 @@ pub struct Extension {
 
     // JavaScript or Typescript files that are loaded by this extension.
     pub files: Vec<&'static str>,
+    /// Importable modules made available when this extension is selected.
+    pub modules: &'static [ExtensionModule],
 }
 
 #[hotpath::measure_all]
 impl Extension {
-    pub(crate) fn load<UserMacroTask: 'static>(
+    pub fn install_all<UserMacroTask: 'static>(
+        extensions: &mut [Self],
+        agent: &mut Agent,
+        global_object: Object,
+        mut gc: GcScope<'_, '_>,
+    ) {
+        let operations =
+            OrdinaryObject::create_empty_object(agent, gc.nogc()).scope(agent, gc.nogc());
+        let property_key = PropertyKey::from_static_str(agent, "__andromeda__", gc.nogc());
+        global_object
+            .internal_define_own_property(
+                agent,
+                property_key.unbind(),
+                PropertyDescriptor {
+                    value: Some(operations.get(agent).into()),
+                    writable: Some(true),
+                    enumerable: Some(false),
+                    configurable: Some(true),
+                    ..Default::default()
+                },
+                gc.reborrow(),
+            )
+            .expect("extension operations must be installed before user code");
+
+        for extension in extensions {
+            extension.load::<UserMacroTask>(
+                agent,
+                global_object,
+                operations.get(agent).into(),
+                &mut gc,
+            );
+        }
+    }
+
+    fn load<UserMacroTask: 'static>(
         &mut self,
         agent: &mut Agent,
         global_object: Object,
@@ -72,6 +175,14 @@ impl Extension {
                 Ok(module) => module,
                 Err(diagnostics) => exit_with_parse_errors(diagnostics, &specifier, file_source),
             };
+
+            let root = Global::new(agent, module.unbind());
+            let host_data = agent
+                .get_host_data()
+                .downcast_ref::<HostData<UserMacroTask>>()
+                .expect("extension host data must match the runtime");
+            // Preserve module indices until Nova updates cycle roots during compaction.
+            host_data.extension_module_roots.borrow_mut().push(root);
 
             let eval_result = agent
                 .run_module(module.unbind(), None, gc.reborrow())

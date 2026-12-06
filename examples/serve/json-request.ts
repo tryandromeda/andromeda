@@ -1,13 +1,15 @@
 // JSON request/response example
 // Similar to Supabase Edge Functions examples
 
+import { serve } from "andromeda:http";
+
 console.log("Starting JSON request server...\n");
 
 interface RequestPayload {
   name: string;
 }
 
-Andromeda.serve(async (req) => {
+serve(async (req) => {
   const url = new URL(req.url);
   const method = req.method;
 

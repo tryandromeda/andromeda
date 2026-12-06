@@ -1,3 +1,5 @@
+import { Window, createWindow } from "andromeda:window";
+
 const WIDTH = 640;
 const HEIGHT = 480;
 const PADDING = 20;
@@ -163,7 +165,7 @@ function fresh(best: number, wave = 1, score = 0, lives = 3): State {
   };
 }
 
-const win = Andromeda.createWindow({
+const win = createWindow({
   title: "Andromeda Invaders",
   width: WIDTH,
   height: HEIGHT,
@@ -547,7 +549,7 @@ function render() {
   }
 }
 
-await Andromeda.Window.mainloop(() => {
+await Window.mainloop(() => {
   update();
   render();
   win.presentCanvas(canvas);

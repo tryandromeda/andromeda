@@ -1,3 +1,5 @@
+import { exit } from "andromeda:process";
+
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
@@ -29,7 +31,7 @@ async function rejects(promise: Promise<unknown>): Promise<void> {
 }
 const watchdog = setTimeout(() => {
   console.error("Codec stream tests timed out");
-  Andromeda.exit(1);
+  exit(1);
 }, 60000);
 try {
   for (const format of ["gzip", "deflate", "deflate-raw", "brotli"]) {

@@ -59,6 +59,7 @@ impl TlsExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "tls",
             ops: vec![
                 ExtensionOp::new("internal_tls_connect", Self::internal_tls_connect, 2, false),

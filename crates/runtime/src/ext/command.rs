@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::process::Stdio;
 
 use andromeda_core::{
-    ErrorReporter, Extension, ExtensionOp, HostData, MacroTask, OpsStorage, RuntimeError,
+    ErrorReporter, Extension, ExtensionModule, ExtensionOp, HostData, MacroTask, OpsStorage,
+    RuntimeError,
 };
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, JsResult, PromiseCapability, Value},
@@ -220,6 +221,12 @@ pub struct CommandExt;
 impl CommandExt {
     pub fn new_extension() -> Extension {
         Extension {
+            modules: const {
+                &[ExtensionModule::new(
+                    "andromeda:command",
+                    include_str!("./command.ts"),
+                )]
+            },
             name: "command",
             ops: vec![
                 ExtensionOp::new(

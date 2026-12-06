@@ -1,9 +1,8 @@
-// Basic "Hello World" example
-// Similar to Deno's basic serve example
+import { serve } from "andromeda:http";
 
 console.log("Starting basic server...\n");
 
-Andromeda.serve((req) => {
+serve((req) => {
   console.log(`${req.method} ${new URL(req.url).pathname}`);
   return new Response("Hello world!");
 });

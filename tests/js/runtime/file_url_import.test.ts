@@ -1,9 +1,12 @@
+import { mkdirAll, remove, writeTextFile } from "andromeda:fs";
+import { cwd } from "andromeda:process";
+
 await Promise.resolve();
-const directory = `${Andromeda.cwd()}/.file-url-import-${crypto.randomUUID()}`;
-await Andromeda.mkdirAll(directory);
+const directory = `${cwd()}/.file-url-import-${Date.now()}-${Math.random()}`;
+await mkdirAll(directory);
 try {
   const path = `${directory}/space # unicode é.ts`;
-  await Andromeda.writeTextFile(path, 'export const marker = { value: 42 };');
+  await writeTextFile(path, 'export const marker = { value: 42 };');
   const specifier = `file://${path.split("/").map(encodeURIComponent).join("/")}`;
   const fromUrl = await import(specifier);
   const fromPath = await import(path);
@@ -12,5 +15,5 @@ try {
   }
   console.log("PASS encoded file URLs share the filesystem module cache");
 } finally {
-  await Andromeda.remove(directory, { recursive: true });
+  await remove(directory, { recursive: true });
 }

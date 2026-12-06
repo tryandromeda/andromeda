@@ -1,3 +1,5 @@
+import { Window, createWindow } from "andromeda:window";
+
 const WIDTH = 760;
 const HEIGHT = 480;
 const PADDING = 14;
@@ -87,7 +89,7 @@ function initialState(bestWinTime: number): GameState {
   };
 }
 
-const win = Andromeda.createWindow({
+const win = createWindow({
   title: "Andromeda Pong",
   width: WIDTH,
   height: HEIGHT,
@@ -373,7 +375,7 @@ function render() {
   }
 }
 
-await Andromeda.Window.mainloop(() => {
+await Window.mainloop(() => {
   update();
   render();
   win.presentCanvas(canvas);

@@ -128,6 +128,7 @@ impl WorkersExt {
     #[hotpath::measure]
     pub fn new_extension(profile: impl Fn() -> WorkerProfile + Send + Sync + 'static) -> Extension {
         Extension {
+            modules: &[],
             name: "workers",
             ops: vec![
                 ExtensionOp::new("op_worker_spawn", Self::op_worker_spawn, 3, false),
@@ -552,7 +553,7 @@ fn run_worker_thread(
         verbose: false,
         extensions: profile.extensions,
         builtins: vec![],
-        eventloop_handler: crate::recommended_eventloop_handler,
+        eventloop_handler: crate::dispatch_runtime_task,
         macro_task_rx: worker_macro_rx,
         import_map: None,
         module_loader: profile.module_loader,

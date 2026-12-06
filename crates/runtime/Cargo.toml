@@ -14,7 +14,7 @@ canvas = ["extensions", "dep:wgpu", "dep:image", "dep:lru", "dep:cosmic-text", "
 crypto = ["extensions", "dep:ring", "dep:rand", "dep:aes", "dep:x25519-dalek", "dep:p256"]
 storage = ["extensions", "dep:rusqlite"]
 virtualfs = ["storage"]
-serve = ["extensions"]
+serve = ["extensions", "dep:getrandom"]
 window = ["extensions", "dep:winit", "dep:raw-window-handle", "dep:wgpu"]
 hotpath = ["hotpath/hotpath", "andromeda-core/hotpath"]
 hotpath-alloc = ["hotpath/hotpath-alloc"]
@@ -59,6 +59,7 @@ base64-simd.workspace = true
 image = { workspace = true, optional = true }
 lru = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
+getrandom = { version = "0.4.2", optional = true }
 ring = { workspace = true, optional = true }
 aes = { workspace = true, optional = true }
 x25519-dalek = { workspace = true, optional = true }

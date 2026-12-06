@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Stream sockets behind `Andromeda.connect`/`listen`/`connectTls`/`startTls` and `andromeda:sockets`.
+//! TCP, Unix, and TLS sockets for `andromeda:sockets`.
 //!
 //! TCP, Unix and TLS connections share one resource type, held as separate read and write
 //! halves so a pending read never blocks a write. Errors reject with `"<Kind>: <message>"`.
@@ -15,8 +15,8 @@ use std::{
 };
 
 use andromeda_core::{
-    Extension, ExtensionOp, HostData, MacroTask, ModuleLoader, ModuleResult, OpsStorage, Rid,
-    RuntimeError, SyncResourceTable,
+    Extension, ExtensionModule, ExtensionOp, HostData, MacroTask, OpsStorage, Rid,
+    SyncResourceTable,
 };
 use nova_vm::{
     ecmascript::{
@@ -250,32 +250,19 @@ async fn tls_handshake(
 #[derive(Default)]
 pub struct SocketsExt;
 
-impl ModuleLoader for SocketsExt {
-    fn load_module(&self, specifier: &str) -> ModuleResult<String> {
-        self.resolve_specifier(specifier, None)?;
-        Ok(include_str!("../../../../namespace/sockets.ts").to_owned())
-    }
-
-    fn resolve_specifier(&self, specifier: &str, _base: Option<&str>) -> ModuleResult<String> {
-        if self.module_exists(specifier) {
-            Ok(specifier.to_owned())
-        } else {
-            Err(RuntimeError::module_not_found(specifier).boxed())
-        }
-    }
-
-    fn module_exists(&self, specifier: &str) -> bool {
-        specifier == "andromeda:sockets"
-    }
-
-    fn supported_extensions(&self) -> Vec<&'static str> {
-        Vec::new()
-    }
-}
-
 impl SocketsExt {
     pub fn new_extension() -> Extension {
         Extension {
+            modules: const {
+                &[
+                    ExtensionModule::new("andromeda:sockets", include_str!("./sockets.ts")),
+                    ExtensionModule::new(
+                        "andromeda-internal:connection",
+                        include_str!("./socket_connection.ts"),
+                    ),
+                    crate::ext::io_error::IO_MODULE,
+                ]
+            },
             name: "sockets",
             ops: vec![
                 ExtensionOp::new("socket_connect", Self::connect, 1, false),

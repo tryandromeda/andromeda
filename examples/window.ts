@@ -1,7 +1,9 @@
+import { Window, createWindow } from "andromeda:window";
+
 const WIDTH = 640;
 const HEIGHT = 480;
 
-const win = Andromeda.createWindow({
+const win = createWindow({
   title: "Andromeda Canvas Window",
   width: WIDTH,
   height: HEIGHT,
@@ -29,7 +31,7 @@ win.addEventListener("close", () => {
 });
 
 let frame = 0;
-await Andromeda.Window.mainloop(() => {
+await Window.mainloop(() => {
   frame++;
   const t = frame / 60;
 

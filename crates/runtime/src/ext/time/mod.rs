@@ -13,7 +13,7 @@ use nova_vm::{
 };
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
-use andromeda_core::{Extension, ExtensionOp, HostData, MacroTask, OpsStorage};
+use andromeda_core::{Extension, ExtensionModule, ExtensionOp, HostData, MacroTask, OpsStorage};
 
 use crate::RuntimeMacroTask;
 use interval::{Interval, IntervalId, IntervalsStorage};
@@ -45,6 +45,12 @@ impl TimeExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: const {
+                &[ExtensionModule::new(
+                    "andromeda:time",
+                    include_str!("./api.ts"),
+                )]
+            },
             name: "time",
             ops: vec![
                 ExtensionOp::new("internal_sleep", Self::internal_sleep, 1, false),

@@ -437,6 +437,7 @@ impl WebLocksExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "weblocks",
             ops: vec![
                 ExtensionOp::new(

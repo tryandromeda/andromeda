@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::RuntimeMacroTask;
-use andromeda_core::{Extension, ExtensionOp, HostData, MacroTask, OpsStorage};
+use andromeda_core::{Extension, ExtensionModule, ExtensionOp, HostData, MacroTask, OpsStorage};
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, ExceptionType, JsResult, Value},
     engine::{Bindable, GcScope, Global},
@@ -144,6 +144,12 @@ impl CronExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: const {
+                &[ExtensionModule::new(
+                    "andromeda:cron",
+                    include_str!("./api.ts"),
+                )]
+            },
             name: "cron",
             ops: vec![ExtensionOp::new("cron", Self::cron, 3, false)],
             storage: Some(Box::new(|storage: &mut OpsStorage| {
@@ -163,7 +169,7 @@ impl CronExt {
             return Err(agent
                 .throw_exception_with_static_message(
                     ExceptionType::TypeError,
-                    "Andromeda.cron expects 3 arguments: name, schedule, handler",
+                    "cron expects 3 arguments: name, schedule, handler",
                     gc.nogc(),
                 )
                 .unbind());

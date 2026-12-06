@@ -134,6 +134,7 @@ pub struct NetExt;
 impl NetExt {
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "andromeda:net",
             ops: vec![
                 ExtensionOp::new("tcp_connect", Self::internal_tcp_connect, 2, false),

@@ -1,8 +1,10 @@
 // Both branches must yield the full source independently.
 
+import { exit } from "andromeda:process";
+
 const watchdog = setTimeout(() => {
   console.error("Tee tests timed out");
-  Andromeda.exit(1);
+  exit(1);
 }, 15000);
 
 const ops: any = (globalThis as any).__andromeda__;

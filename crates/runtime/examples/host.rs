@@ -1,7 +1,7 @@
 use std::sync::mpsc;
 
 use andromeda_core::{HostData, Runtime, RuntimeConfig, RuntimeFile};
-use andromeda_runtime::{ConsoleExt, recommended_builtins, recommended_eventloop_handler};
+use andromeda_runtime::{ConsoleExt, dispatch_runtime_task};
 
 fn main() -> std::process::ExitCode {
     let (sender, receiver) = mpsc::channel();
@@ -12,8 +12,8 @@ fn main() -> std::process::ExitCode {
                 content: "console.log('Hello from a custom Andromeda host');".into(),
             }],
             extensions: vec![ConsoleExt::new_extension()],
-            builtins: recommended_builtins(),
-            eventloop_handler: recommended_eventloop_handler,
+            builtins: vec![],
+            eventloop_handler: dispatch_runtime_task,
             macro_task_rx: receiver,
             no_strict: false,
             verbose: false,

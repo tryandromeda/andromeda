@@ -1,1 +1,3 @@
-console.log(Andromeda.args);
+import { args } from "andromeda:process";
+
+console.log(args);

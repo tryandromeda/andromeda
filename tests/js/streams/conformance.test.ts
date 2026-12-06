@@ -1,3 +1,5 @@
+import { exit } from "andromeda:process";
+
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
@@ -427,7 +429,7 @@ const tests: [string, () => Promise<void>][] = [
 
 const watchdog = setTimeout(() => {
   console.error("Streams tests timed out");
-  Andromeda.exit(1);
+  exit(1);
 }, 15000);
 
 try {

@@ -27,6 +27,7 @@ pub struct ConsoleExt;
 impl ConsoleExt {
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "console",
             ops: vec![
                 ExtensionOp::new("internal_print", Self::internal_print, 1, false),
@@ -41,12 +42,7 @@ impl ConsoleExt {
                 ExtensionOp::new("get_group_indent", Self::get_group_indent, 0, false),
                 ExtensionOp::new("get_stack_trace", Self::get_stack_trace, 0, false),
                 ExtensionOp::new("clear_console", Self::clear_console, 0, false),
-                ExtensionOp::new("internal_read", Self::internal_read, 1, false),
-                ExtensionOp::new("internal_read_line", Self::internal_read_line, 1, false),
-                ExtensionOp::new("internal_write", Self::internal_write, 1, false),
-                ExtensionOp::new("internal_write_line", Self::internal_write_line, 1, false),
                 ExtensionOp::new("internal_css_to_ansi", Self::internal_css_to_ansi, 1, false),
-                ExtensionOp::new("internal_exit", Self::internal_exit, 1, false),
             ],
             storage: Some(Box::new(|storage: &mut OpsStorage| {
                 storage.insert(ConsoleStorage::default());
@@ -464,96 +460,6 @@ impl ConsoleExt {
             let error = RuntimeError::runtime_error(format!("Failed to flush stdout: {e}"));
             ErrorReporter::print_error(&error);
         }
-        Ok(Value::Undefined)
-    }
-
-    /// Exit the process with the given exit code.
-    pub fn internal_exit<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        std::process::exit(args[0].to_int32(agent, gc.reborrow()).unbind()?);
-    }
-
-    /// Internal read for reading from the console.
-    pub fn internal_read<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        _args: ArgumentsList,
-        gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let mut input = String::new();
-        match std::io::stdin().read_line(&mut input) {
-            Ok(_) => {
-                Ok(Value::from_string(agent, input.trim_end().to_string(), gc.nogc()).unbind())
-            }
-            Err(e) => {
-                let error = RuntimeError::runtime_error(format!("Failed to read from stdin: {e}"));
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-
-    /// Internal read line for reading from the console with a newline.
-    pub fn internal_read_line<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        _args: ArgumentsList,
-        gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let mut input = String::new();
-        match std::io::stdin().read_line(&mut input) {
-            Ok(_) => {
-                Ok(Value::from_string(agent, input.trim_end().to_string(), gc.nogc()).unbind())
-            }
-            Err(e) => {
-                let error =
-                    RuntimeError::runtime_error(format!("Failed to read line from stdin: {e}"));
-                let error_msg = ErrorReporter::format_error(&error);
-                Ok(Value::from_string(agent, format!("Error: {error_msg}"), gc.nogc()).unbind())
-            }
-        }
-    }
-
-    /// Internal write for writing to the console.
-    pub fn internal_write<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        for arg in args.iter() {
-            print!(
-                "{}",
-                arg.to_string(agent, gc.reborrow())
-                    .unbind()?
-                    .as_str(agent)
-                    .expect("String is not valid UTF-8")
-            );
-        }
-        Ok(Value::Undefined)
-    }
-
-    /// Internal write line for writing to the console with a newline.
-    pub fn internal_write_line<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        for arg in args.iter() {
-            print!(
-                "{}",
-                arg.to_string(agent, gc.reborrow())
-                    .unbind()?
-                    .as_str(agent)
-                    .expect("String is not valid UTF-8")
-            );
-        }
-        println!();
         Ok(Value::Undefined)
     }
 

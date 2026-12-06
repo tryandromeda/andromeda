@@ -1,9 +1,11 @@
 // Query parameters example
 // Similar to URL parsing in Deno examples
 
+import { serve } from "andromeda:http";
+
 console.log("Starting query params server...\n");
 
-Andromeda.serve((req) => {
+serve((req) => {
   const url = new URL(req.url);
   const searchParams = url.searchParams;
 

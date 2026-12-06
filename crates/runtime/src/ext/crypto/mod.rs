@@ -22,6 +22,7 @@ pub struct CryptoExt;
 impl CryptoExt {
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "crypto",
             ops: vec![
                 // Crypto interface operations

@@ -4,8 +4,11 @@
 
 // deno-lint-ignore-file no-explicit-any
 
+import { connectConnection, connectTls } from "andromeda:sockets";
+import type { Conn } from "andromeda:sockets";
+
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const WS_UPGRADE_SYMBOL = Symbol.for("andromeda.ws.upgrade");
+export const WS_UPGRADE_SYMBOL = Symbol.for("andromeda.ws.upgrade");
 const WS_INTERNAL_TOKEN = Symbol("andromeda.ws.internal");
 
 const OP_CONT = 0x0;
@@ -106,9 +109,7 @@ function computeWebSocketAccept(key: string): string {
 }
 
 function randomBase64Key(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return bytesToBase64(bytes);
+  return bytesToBase64(__andromeda__.internal_websocket_random(16));
 }
 
 function concatUint8(a: Uint8Array, b: Uint8Array): Uint8Array {
@@ -148,8 +149,7 @@ function encodeWsFrame(opcode: number, payload: Uint8Array, masked: boolean): Ui
   }
 
   if (masked) {
-    const mask = new Uint8Array(4);
-    crypto.getRandomValues(mask);
+    const mask: Uint8Array = __andromeda__.internal_websocket_random(4);
     out.set(mask, offset);
     offset += 4;
     for (let i = 0; i < len; i++) {
@@ -222,7 +222,7 @@ interface WsTransport {
   close(): void;
 }
 
-function connToWsTransport(conn: Andromeda.Conn): WsTransport {
+function connToWsTransport(conn: Conn): WsTransport {
   return {
     async read(): Promise<Uint8Array | null> {
       const buf = new Uint8Array(32768);
@@ -243,7 +243,7 @@ function connToWsTransport(conn: Andromeda.Conn): WsTransport {
   };
 }
 
-class WebSocket extends EventTarget {
+export class WebSocket extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
   static readonly CLOSING = 2;
@@ -442,7 +442,7 @@ class WebSocket extends EventTarget {
     this.#sendCloseFrame(statusCode, reasonBytes);
   }
 
-  /** Internal attachment called by Andromeda.serve after sending HTTP 101. */
+  /** Internal attachment called by the HTTP server after sending HTTP 101. */
   __attachServerTransport(transport: WsTransport, initialBytes: Uint8Array | null): void {
     if (this.#readyState !== WebSocket.CONNECTING) {
       transport.close();
@@ -547,11 +547,11 @@ class WebSocket extends EventTarget {
     const path = `${url.pathname || "/"}${url.search || ""}`;
     const hostHeader = url.port ? `${url.hostname}:${url.port}` : url.hostname;
 
-    let conn: Andromeda.Conn;
+    let conn: Conn;
     try {
       conn = isTls ?
-        await Andromeda.connectTls({ hostname: url.hostname, port }) :
-        await Andromeda.connect({ hostname: url.hostname, port });
+        await connectTls({ hostname: url.hostname, port }) :
+        await connectConnection({ hostname: url.hostname, port });
       if (!isTls) {
         try {
           conn.setNoDelay(true);
@@ -774,12 +774,12 @@ class WebSocket extends EventTarget {
   }
 }
 
-interface UpgradeWebSocketOptions {
+export interface UpgradeWebSocketOptions {
   protocol?: string;
   idleTimeout?: number;
 }
 
-function upgradeWebSocket(
+export function upgradeWebSocket(
   request: Request,
   options?: UpgradeWebSocketOptions,
 ): { socket: WebSocket; response: Response } {
@@ -838,7 +838,3 @@ function upgradeWebSocket(
 
   return { socket, response };
 }
-
-(globalThis as any).WebSocket = WebSocket;
-(globalThis as any).__andromeda_upgrade_websocket = upgradeWebSocket;
-(globalThis as any).__andromeda_ws_upgrade_symbol = WS_UPGRADE_SYMBOL;

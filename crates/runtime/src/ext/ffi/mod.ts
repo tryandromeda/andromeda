@@ -171,7 +171,7 @@ interface ForeignLibraryInterface {
 }
 
 /**
- * A dynamic library resource. Use `Andromeda.dlopen` to load a dynamic library and return this interface.
+ * A dynamic library resource. Use `dlopen` to load a dynamic library and return this interface.
  */
 interface DynamicLibrary<T extends ForeignLibraryInterface> {
   /** All of the registered library along with functions for calling them. */

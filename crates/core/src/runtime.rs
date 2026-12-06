@@ -4,7 +4,6 @@
 
 use std::{
     any::Any,
-    borrow::BorrowMut,
     cell::{Cell, RefCell},
     cmp::Ordering as CmpOrdering,
     collections::{BinaryHeap, HashMap, VecDeque},
@@ -17,17 +16,17 @@ use std::{
 use nova_vm::{
     ecmascript::{
         AbstractModule, Agent, AgentOptions, ExceptionType, GcAgent, GraphLoadingStateRecord,
-        HostDefined, HostHooks, InternalMethods, Job, JsError, JsResult, ModuleRequest, Object,
-        OrdinaryObject, Promise, PromiseCapability, PromiseRejectionTrackerOperation,
-        PropertyDescriptor, PropertyKey, RealmRoot, Referrer, SourceTextModule,
-        String as NovaString, Value, finish_loading_imported_module, parse_module, parse_script,
-        script_evaluation,
+        HostDefined, HostHooks, Job, JsError, JsResult, ModuleRequest, Object, OrdinaryObject,
+        Promise, PromiseCapability, PromiseRejectionTrackerOperation, PropertyKey, Realm,
+        RealmRoot, Referrer, SourceTextModule, String as NovaString, Value,
+        finish_loading_imported_module, parse_module, parse_script, script_evaluation,
     },
-    engine::{Bindable, GcScope, Global, NoGcScope, Scopable},
+    engine::{Bindable, GcScope, Global, NoGcScope},
 };
 
 use crate::{
     Extension, HostData, MacroTask, RuntimeError, RuntimeResult, exit_with_parse_errors,
+    extension::ExtensionModuleLoader,
     module::{ImportMap, ModuleLoader, absolute_referrer},
 };
 
@@ -66,15 +65,20 @@ impl Ord for TimedJob {
     }
 }
 
+struct RealmModules {
+    realm: Global<Realm<'static>>,
+    modules: HashMap<String, Global<SourceTextModule<'static>>>,
+}
+
 pub struct RuntimeHostHooks<UserMacroTask> {
-    /// Module records keyed by their resolved identity.
-    pub(crate) module_map: RefCell<HashMap<String, Global<SourceTextModule<'static>>>>,
+    module_maps: RefCell<Vec<RealmModules>>,
     pub(crate) promise_job_queue: RefCell<VecDeque<Job>>,
     pub(crate) timeout_job_queue: RefCell<BinaryHeap<TimedJob>>,
     pub host_data: HostData<UserMacroTask>,
     pub(crate) base_path: PathBuf,
     pub(crate) import_map: Option<ImportMap>,
     module_loader: Option<Arc<dyn ModuleLoader>>,
+    extension_modules: ExtensionModuleLoader,
     #[cfg(feature = "jsx")]
     pub(crate) jsx_import_source: Option<String>,
     /// Net count of rejected promises with no handler yet (up on `Reject`,
@@ -98,13 +102,14 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
 
     pub fn with_base_path(host_data: HostData<UserMacroTask>, base_path: PathBuf) -> Self {
         Self {
-            module_map: RefCell::default(),
+            module_maps: RefCell::default(),
             promise_job_queue: RefCell::default(),
             timeout_job_queue: RefCell::new(BinaryHeap::new()),
             host_data,
             base_path,
             import_map: None,
             module_loader: None,
+            extension_modules: ExtensionModuleLoader::default(),
             #[cfg(feature = "jsx")]
             jsx_import_source: None,
             unhandled_rejection_count: Cell::new(0),
@@ -124,6 +129,54 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
     pub fn with_module_loader(mut self, loader: Arc<dyn ModuleLoader>) -> Self {
         self.module_loader = Some(loader);
         self
+    }
+
+    pub fn with_extensions(mut self, extensions: &[Extension]) -> Self {
+        self.extension_modules = ExtensionModuleLoader::new(extensions);
+        self
+    }
+
+    fn loader_for(&self, specifier: &str) -> Option<&dyn ModuleLoader> {
+        if self.extension_modules.module_exists(specifier) {
+            Some(&self.extension_modules)
+        } else {
+            self.module_loader.as_deref()
+        }
+    }
+
+    fn cached_module<'gc>(
+        &self,
+        agent: &mut Agent,
+        key: &str,
+        gc: NoGcScope<'gc, '_>,
+    ) -> Option<SourceTextModule<'gc>> {
+        let realm = agent.current_realm(gc);
+        let maps = self.module_maps.borrow();
+        let modules = maps.iter().find(|map| map.realm.get(agent, gc) == realm)?;
+        modules.modules.get(key).map(|module| module.get(agent, gc))
+    }
+
+    fn remember_module(
+        &self,
+        agent: &mut Agent,
+        key: String,
+        module: SourceTextModule,
+        gc: NoGcScope<'_, '_>,
+    ) {
+        let realm = agent.current_realm(gc);
+        let mut maps = self.module_maps.borrow_mut();
+        let module = Global::new(agent, module.unbind());
+        if let Some(map) = maps
+            .iter_mut()
+            .find(|map| map.realm.get(agent, gc) == realm)
+        {
+            map.modules.insert(key, module);
+        } else {
+            maps.push(RealmModules {
+                realm: Global::new(agent, realm.unbind()),
+                modules: HashMap::from([(key, module)]),
+            });
+        }
     }
 
     pub fn pop_promise_job(&self) -> Option<Job> {
@@ -254,20 +307,16 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
                 .into_owned()
         };
 
-        let resolved = self.module_loader.as_ref().map_or_else(
-            || Err(RuntimeError::module_not_found(specifier_str.as_ref()).boxed()),
-            |loader| {
-                let base = absolute_referrer(Path::new(&referrer_str));
-                if let Some(mapped) = self
-                    .import_map
-                    .as_ref()
-                    .and_then(|map| map.map_specifier(&specifier_str, &base))
-                {
-                    loader.resolve_specifier(&mapped, None)
-                } else {
-                    loader.resolve_specifier(&specifier_str, Some(&base))
-                }
-            },
+        let base = absolute_referrer(Path::new(&referrer_str));
+        let mapped = self
+            .import_map
+            .as_ref()
+            .filter(|_| !self.extension_modules.module_exists(&specifier_str))
+            .and_then(|map| map.map_specifier(&specifier_str, &base));
+        let target = mapped.as_deref().unwrap_or(&specifier_str);
+        let resolved = self.loader_for(target).map_or_else(
+            || Err(RuntimeError::module_not_found(target).boxed()),
+            |loader| loader.resolve_specifier(target, mapped.is_none().then_some(base.as_str())),
         );
         let final_specifier = match resolved {
             Ok(specifier) => specifier,
@@ -287,13 +336,7 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
 
         // Already loaded: hand back the same record. The borrow must end before
         // finish_loading_imported_module recurses into further loads.
-        let cache_key = &final_specifier;
-        let cached = self
-            .module_map
-            .borrow()
-            .get(cache_key)
-            .map(|module| module.get(agent, gc));
-        if let Some(module) = cached {
+        if let Some(module) = self.cached_module(agent, &final_specifier, gc) {
             finish_loading_imported_module(
                 agent,
                 referrer,
@@ -305,7 +348,7 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
             return;
         }
 
-        let source = self.module_loader.as_ref().map_or_else(
+        let source = self.loader_for(&final_specifier).map_or_else(
             || Err(RuntimeError::module_not_found(&final_specifier).boxed()),
             |loader| loader.load_module(&final_specifier),
         );
@@ -354,9 +397,7 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
             Ok(module) => {
                 // Recorded before finishing the load, so an import cycle
                 // back to this module finds it rather than parsing it again.
-                self.module_map
-                    .borrow_mut()
-                    .insert(final_specifier, Global::new(agent, module.unbind()));
+                self.remember_module(agent, final_specifier, module, gc);
                 let abstract_module = AbstractModule::from(module);
                 finish_loading_imported_module(
                     agent,
@@ -575,7 +616,8 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             })
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-        let mut host_hooks = RuntimeHostHooks::with_base_path(host_data, base_path);
+        let mut host_hooks = RuntimeHostHooks::with_base_path(host_data, base_path)
+            .with_extensions(&config.extensions);
         host_hooks.import_map = config.import_map.take();
         host_hooks.module_loader = config.module_loader.take();
         #[cfg(feature = "jsx")]
@@ -601,34 +643,13 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             create_global_object,
             create_global_this_value,
             Some(
-                |agent: &mut Agent, global_object: Object<'_>, mut gc: GcScope<'_, '_>| {
-                    let andromeda_obj = OrdinaryObject::create_empty_object(agent, gc.nogc())
-                        .scope(agent, gc.nogc());
-                    let property_key =
-                        PropertyKey::from_static_str(agent, "__andromeda__", gc.nogc());
-                    global_object
-                        .internal_define_own_property(
-                            agent,
-                            property_key.unbind(),
-                            PropertyDescriptor {
-                                value: Some(andromeda_obj.get(agent).into()),
-                                writable: Some(true),
-                                enumerable: Some(false),
-                                configurable: Some(true),
-                                ..Default::default()
-                            },
-                            gc.reborrow(),
-                        )
-                        .unwrap();
-
-                    for extension in &mut config.extensions {
-                        extension.load::<UserMacroTask>(
-                            agent,
-                            global_object,
-                            andromeda_obj.get(agent).into(),
-                            gc.borrow_mut(),
-                        );
-                    }
+                |agent: &mut Agent, global_object: Object<'_>, gc: GcScope<'_, '_>| {
+                    Extension::install_all::<UserMacroTask>(
+                        &mut config.extensions,
+                        agent,
+                        global_object,
+                        gc,
+                    );
                 },
             ),
         );
@@ -722,10 +743,12 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
                     Ok(module) => {
                         // The entry module is in the map too, so a module
                         // that imports it back gets this same instance.
-                        self.host_hooks
-                            .module_map
-                            .borrow_mut()
-                            .insert(file.module_key(), Global::new(agent, module.unbind()));
+                        self.host_hooks.remember_module(
+                            agent,
+                            file.module_key(),
+                            module,
+                            gc.nogc(),
+                        );
                         module
                     }
                     Err(errors) => exit_with_parse_errors(

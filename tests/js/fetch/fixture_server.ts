@@ -5,7 +5,10 @@
 //
 // Decompression is covered by the Rust tests in ext/fetch/decompress.rs.
 
-const PORT = Number(Andromeda.env.get("FIXTURE_PORT") ?? "8799");
+import { env } from "andromeda:process";
+import { serve } from "andromeda:http";
+
+const PORT = Number(env.get("FIXTURE_PORT") ?? "8799");
 
 async function handler(req: any): Promise<Response> {
   const url = new URL(req.url);
@@ -64,4 +67,4 @@ async function handler(req: any): Promise<Response> {
 }
 
 console.log(`fixture server listening on http://127.0.0.1:${PORT}`);
-await Andromeda.serve({ port: PORT, handler });
+await serve({ port: PORT, handler });

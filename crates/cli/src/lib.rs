@@ -7,6 +7,7 @@
 pub mod config;
 pub mod error;
 mod loader;
+mod profile;
 pub mod repl;
 pub mod run;
 pub mod styles;

@@ -21,7 +21,7 @@ pub enum RuntimeMacroTask {
     ClearTimeout(TimeoutId),
     /// Run a cron job.
     RunCron(CronId),
-    /// A signal arrived: run its JS listener (see `Andromeda.addSignalListener`).
+    /// A signal arrived and has a registered JavaScript listener.
     DispatchSignal(i32),
     /// Clear a cron job.
     ClearCron(CronId),

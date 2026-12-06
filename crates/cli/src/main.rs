@@ -210,9 +210,8 @@ fn run_main() -> CliResult<()> {
                 path,
                 args,
             } => {
-                andromeda_runtime::set_script_args(args);
                 let runtime_file = RuntimeFile::Local { path };
-                run::run_with_reload(verbose, no_strict, vec![runtime_file], reload)
+                run::run_with_reload(verbose, no_strict, vec![runtime_file], reload, args)
             }
             Command::Repl {
                 expose_internals,

@@ -1,5 +1,7 @@
 // A non-UTF-8 request body must reach the server byte for byte. Uses raw TCP
-// ops for the echo server since Andromeda.serve reads requests as lossy UTF-8.
+// ops for the echo server since serve reads requests as lossy UTF-8.
+
+import { serve } from "andromeda:http";
 
 const ops: any = (globalThis as any).__andromeda__;
 

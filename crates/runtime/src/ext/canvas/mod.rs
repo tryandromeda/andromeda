@@ -257,6 +257,7 @@ impl CanvasExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "canvas",
             ops: vec![
                 // Internal operations for Canvas API

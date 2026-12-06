@@ -32,6 +32,7 @@ impl FileExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "file",
             ops: vec![
                 // Blob operations

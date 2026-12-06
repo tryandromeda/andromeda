@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // deno-lint-ignore-file no-explicit-any prefer-const no-unused-vars
 
+import type { Conn } from "andromeda:sockets";
+
 // CORS and response filtering helpers (loaded from cors.ts and response_filter.ts)
 const corsCheck = (globalThis as any).corsCheck;
 const corsPreflightCheck = (globalThis as any).corsPreflightCheck;
@@ -1428,17 +1430,8 @@ const schemeFetch = async (fetchParams: any) => {
           return networkError();
         }
 
-        // Read the file asynchronously.
-        let body: Uint8Array | string;
-        if (typeof (__andromeda__ as any).fs_op === "function") {
-          body = await (__andromeda__ as any).fs_op("readFile", filePath);
-        } else {
-          const readFileAsync = (__andromeda__ as any).internal_read_file_async;
-          if (!readFileAsync) {
-            return networkError();
-          }
-          body = await readFileAsync(filePath);
-        }
+        const { readFile } = await import("andromeda:fs");
+        const body = await readFile(filePath);
 
         // Detect MIME type from file extension
         const getMimeType = (path: string): string => {
@@ -2533,38 +2526,8 @@ const httpNetworkFetch = async (
     // responseBody is a live socket-backed ReadableStream, not a Uint8Array
     let streaming = false;
 
-    // Resolve HTTP_PROXY, HTTPS_PROXY, and NO_PROXY environment variables.
-    const getEnvCaseInsensitive = (name: string): string | null => {
-      try {
-        const getter = (globalThis as any).Andromeda?.env?.get;
-        if (typeof getter !== "function") return null;
-        return getter(name) ?? getter(name.toLowerCase()) ?? null;
-      } catch {
-        return null;
-      }
-    };
-
-    const matchesNoProxy = (hostname: string, portNum: string | number): boolean => {
-      const raw = getEnvCaseInsensitive("NO_PROXY");
-      if (!raw) return false;
-      const lowerHost = hostname.toLowerCase();
-      const hostPort = `${lowerHost}:${portNum}`;
-      for (const entry of raw.split(",")) {
-        const rule = entry.trim().toLowerCase();
-        if (!rule) continue;
-        if (rule === "*") return true;
-        if (rule === lowerHost || rule === hostPort) return true;
-        const normalized = rule.startsWith(".") ? rule : `.${rule}`;
-        if (lowerHost.endsWith(normalized)) return true;
-      }
-      return false;
-    };
-
-    const resolveProxyUrl = (protocol: string, hostname: string, portNum: string | number): URL | null => {
-      if (matchesNoProxy(hostname, portNum)) return null;
-      const proxyStr = protocol === "https:" ?
-        getEnvCaseInsensitive("HTTPS_PROXY") :
-        getEnvCaseInsensitive("HTTP_PROXY");
+    const resolveProxyUrl = (protocol: string, hostname: string, port: number): URL | null => {
+      const proxyStr = __andromeda__.internal_fetch_resolve_proxy(protocol, hostname, port);
       if (!proxyStr) return null;
       try {
         return new URL(proxyStr);
@@ -2579,7 +2542,7 @@ const httpNetworkFetch = async (
       const targetHost = request.currentURL.hostname;
       const targetPort = request.currentURL.port || (isHttps ? 443 : 80);
       const signal: any = (request as any).signal || null;
-      const proxyUrl = resolveProxyUrl(request.currentURL.protocol, targetHost, targetPort);
+      const proxyUrl = resolveProxyUrl(request.currentURL.protocol, targetHost, Number(targetPort));
 
       let transport: Transport = isHttps ? tlsTransport : tcpTransport;
       let connectHost = targetHost;
@@ -2605,12 +2568,13 @@ const httpNetworkFetch = async (
           }
         } else {
           // HTTPS over an HTTP proxy tunnels via CONNECT then upgrades to TLS via startTls.
-          const tunnelConns = new Map<string, Andromeda.Conn>();
+          const tunnelConns = new Map<string, Conn>();
           let nextTunnelId = 1;
           transport = {
             scheme: "https",
             async connect(): Promise<string> {
-              const rawConn = await Andromeda.connect({
+              const { connectConnection, startTls } = await import("andromeda:sockets");
+              const rawConn = await connectConnection({
                 hostname: proxyHost,
                 port: Number(proxyPort),
               });
@@ -2646,7 +2610,7 @@ const httpNetworkFetch = async (
                 rawConn.close();
                 throw new Error(`Proxy CONNECT failed with HTTP ${statusCode}`);
               }
-              const tlsConn = await Andromeda.startTls(rawConn, { hostname: targetHost });
+              const tlsConn = await startTls(rawConn, { hostname: targetHost });
               const tid = `proxy-${nextTunnelId++}`;
               tunnelConns.set(tid, tlsConn);
               return tid;

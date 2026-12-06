@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use andromeda_core::{Extension, ExtensionOp, HostData, OpsStorage};
+use andromeda_core::{Extension, ExtensionModule, ExtensionOp, HostData, OpsStorage};
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, ExceptionType, JsResult, Value},
     engine::{Bindable, GcScope},
@@ -27,6 +27,12 @@ pub struct WindowExt;
 impl WindowExt {
     pub fn new_extension() -> Extension {
         Extension {
+            modules: const {
+                &[ExtensionModule::new(
+                    "andromeda:window",
+                    include_str!("./mod.ts"),
+                )]
+            },
             name: "window",
             ops: vec![
                 ExtensionOp::new(
@@ -94,7 +100,7 @@ impl WindowExt {
             storage: Some(Box::new(|storage: &mut OpsStorage| {
                 storage.insert(WindowingState::default());
             })),
-            files: vec![include_str!("./mod.ts")],
+            files: vec![],
         }
     }
 

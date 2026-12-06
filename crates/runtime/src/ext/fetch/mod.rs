@@ -5,6 +5,14 @@
 use andromeda_core::{Extension, ExtensionOp};
 
 mod decompress;
+mod proxy;
+
+pub use proxy::{FetchProxyPolicy, FetchProxySettings};
+
+#[derive(Default)]
+pub struct FetchOptions {
+    pub proxy: FetchProxyPolicy,
+}
 
 #[derive(Default)]
 pub struct FetchExt;
@@ -12,9 +20,20 @@ pub struct FetchExt;
 impl FetchExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
+        Self::with_options(FetchOptions::default())
+    }
+
+    pub fn with_options(options: FetchOptions) -> Extension {
         Extension {
+            modules: &[],
             name: "fetch",
             ops: vec![
+                ExtensionOp::new(
+                    "internal_fetch_resolve_proxy",
+                    FetchProxyPolicy::resolve,
+                    3,
+                    false,
+                ),
                 // Content-Encoding decompression, one layer per call
                 ExtensionOp::new(
                     "internal_decompress",
@@ -42,7 +61,9 @@ impl FetchExt {
                     false,
                 ),
             ],
-            storage: None,
+            storage: Some(Box::new(move |storage| {
+                storage.insert(options.proxy);
+            })),
             files: vec![
                 include_str!("./body/inner_body.ts"),
                 include_str!("./body/extract.ts"),

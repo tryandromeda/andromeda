@@ -1,5 +1,7 @@
 // Brick Breaker demonstrates a frame-driven canvas game with procedural levels.
 
+import { Window, createWindow } from "andromeda:window";
+
 const WIDTH = 720;
 const HEIGHT = 540;
 const HEADER_H = 56;
@@ -196,7 +198,7 @@ function spawnBrickParticles(b: Brick) {
   }
 }
 
-const win = Andromeda.createWindow({ title: "Andromeda Brick Breaker", width: WIDTH, height: HEIGHT });
+const win = createWindow({ title: "Andromeda Brick Breaker", width: WIDTH, height: HEIGHT });
 const canvas = new OffscreenCanvas(WIDTH, HEIGHT);
 const ctx = canvas.getContext("2d")!;
 let state = fresh(loadBest());
@@ -576,7 +578,7 @@ function render() {
   }
 }
 
-await Andromeda.Window.mainloop(() => {
+await Window.mainloop(() => {
   update();
   render();
   win.presentCanvas(canvas);

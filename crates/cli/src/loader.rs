@@ -7,12 +7,10 @@ use std::{io::Write, path::PathBuf, sync::Arc};
 use andromeda_core::{
     CompositeModuleLoader, FileSystemModuleLoader, HttpModuleLoader, ModuleLoader, ModuleResult,
 };
-use andromeda_runtime::SocketsExt;
 use sha2::{Digest, Sha256};
 
 pub(crate) fn demo_module_loader(reload: bool) -> Arc<dyn ModuleLoader> {
     let mut loader = CompositeModuleLoader::new();
-    loader.add_loader(Box::new(SocketsExt));
     loader.add_loader(Box::new(CachedHttpLoader {
         http: HttpModuleLoader::new(),
         cache_dir: cache_dir(),

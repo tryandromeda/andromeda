@@ -1,3 +1,5 @@
+import { exit } from "andromeda:process";
+
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
@@ -12,7 +14,7 @@ function throws(action: () => unknown): void {
 }
 const watchdog = setTimeout(() => {
   console.error("URL tests timed out");
-  Andromeda.exit(1);
+  exit(1);
 }, 10000);
 try {
   const pattern = new URLPattern("https://:sub.example.test/users/:id");

@@ -1,9 +1,11 @@
 // Headers example
 // Reading request headers and setting response headers
 
+import { serve } from "andromeda:http";
+
 console.log("Starting headers server...\n");
 
-Andromeda.serve((req) => {
+serve((req) => {
   const url = new URL(req.url);
   const path = url.pathname;
 

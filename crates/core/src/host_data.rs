@@ -14,6 +14,7 @@ use std::{
 };
 
 use anymap::AnyMap;
+use nova_vm::{ecmascript::SourceTextModule, engine::Global};
 use tokio::task::JoinHandle;
 
 use crate::{MacroTask, RuntimeError, RuntimeResult, TaskId};
@@ -26,6 +27,7 @@ pub type LocalOpsStorage = RefCell<OpsStorage>;
 pub struct HostData<UserMacroTask> {
     /// Storage used by the built-in functions.
     pub storage: LocalOpsStorage,
+    pub(crate) extension_module_roots: RefCell<Vec<Global<SourceTextModule<'static>>>>,
     /// Send macro tasks to the event loop.
     pub macro_task_tx: Sender<MacroTask<UserMacroTask>>,
     /// Counter of active macro tasks.
@@ -40,6 +42,7 @@ impl<UserMacroTask> HostData<UserMacroTask> {
     pub fn new(macro_task_tx: Sender<MacroTask<UserMacroTask>>) -> Self {
         Self {
             storage: RefCell::new(AnyMap::new()),
+            extension_module_roots: RefCell::default(),
             macro_task_tx,
             macro_task_count: Arc::new(AtomicU32::new(0)),
             tasks: RefCell::default(),

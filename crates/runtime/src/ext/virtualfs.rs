@@ -12,7 +12,9 @@ use nova_vm::{
     engine::{Bindable, GcScope},
 };
 
-use andromeda_core::{Extension, ExtensionOp, HostData, OpsStorage, ResourceTable};
+use andromeda_core::{
+    Extension, ExtensionModule, ExtensionOp, HostData, OpsStorage, ResourceTable,
+};
 
 use crate::RuntimeMacroTask;
 use base64_simd as base64;
@@ -202,6 +204,13 @@ pub struct VirtualFsExt;
 impl VirtualFsExt {
     pub fn new_extension() -> Extension {
         Extension {
+            modules: const {
+                &[
+                    ExtensionModule::new("andromeda:fs", include_str!("./virtualfs.ts")),
+                    ExtensionModule::new("andromeda-internal:filesystem", include_str!("./fs.ts")),
+                    crate::ext::io_error::IO_MODULE,
+                ]
+            },
             name: "vfs",
             ops: vec![
                 ExtensionOp::new(

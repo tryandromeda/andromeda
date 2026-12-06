@@ -38,6 +38,7 @@ impl FfiExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "ffi",
             ops: vec![
                 ExtensionOp::new("ffi_dlopen", Self::ffi_dlopen, 2, false),

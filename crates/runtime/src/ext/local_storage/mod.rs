@@ -136,6 +136,7 @@ impl LocalStorageExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "localStorage",
             ops: vec![
                 ExtensionOp::new("storage_new", Self::storage_new, 1, false),

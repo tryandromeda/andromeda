@@ -1,4 +1,6 @@
 // Call OpenRouter's OpenAI-compatible chat completions API with fetch.
+import { env } from "andromeda:process";
+
 interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
@@ -21,7 +23,7 @@ interface ChatCompletion {
 }
 
 async function main() {
-  const apiKey = Andromeda.env.get("OPENROUTER_API_KEY");
+  const apiKey = env.get("OPENROUTER_API_KEY");
   if (!apiKey) {
     throw new Error(
       "OPENROUTER_API_KEY is not set. Get a key at https://openrouter.ai/keys",
@@ -29,7 +31,7 @@ async function main() {
   }
 
   // Free model by default. If it goes away, pick one from https://openrouter.ai/models?max_price=0
-  const model = Andromeda.env.get("OPENROUTER_MODEL") ??
+  const model = env.get("OPENROUTER_MODEL") ??
     "meta-llama/llama-3.3-70b-instruct:free";
 
   const messages: ChatMessage[] = [

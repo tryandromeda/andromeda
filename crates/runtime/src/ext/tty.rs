@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Terminal access behind the stdin/stdout APIs in namespace/mod.ts.
+//! Terminal access behind `andromeda:tty`.
 //! Raw mode is restored however the process exits, or the shell is left unusable.
 
 #[cfg(not(unix))]
@@ -10,7 +10,7 @@ use std::io::Read;
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use andromeda_core::{Extension, ExtensionOp, HostData, MacroTask};
+use andromeda_core::{Extension, ExtensionModule, ExtensionOp, HostData, MacroTask};
 use nova_vm::{
     ecmascript::{
         Agent, ArgumentsList, ExceptionType, JsResult, PromiseCapability, Value,
@@ -156,12 +156,19 @@ pub struct TtyExt;
 impl TtyExt {
     pub fn new_extension() -> Extension {
         Extension {
+            modules: const {
+                &[
+                    ExtensionModule::new("andromeda:tty", include_str!("./tty.ts")),
+                    crate::ext::io_error::IO_MODULE,
+                ]
+            },
             name: "tty",
             ops: vec![
                 ExtensionOp::new("tty_set_raw", Self::set_raw, 2, false),
                 ExtensionOp::new("tty_console_size", Self::console_size, 0, false),
                 ExtensionOp::new("tty_is_terminal", Self::is_terminal, 1, false),
                 ExtensionOp::new("tty_stdin_read", Self::stdin_read, 1, false),
+                ExtensionOp::new("tty_read_line", Self::read_line, 0, false),
                 ExtensionOp::new("tty_stdin_cancel", Self::stdin_cancel, 0, false),
                 ExtensionOp::new("tty_set_exit_sequence", Self::set_exit_sequence, 1, false),
                 ExtensionOp::new("tty_write_bytes", Self::write_bytes, 2, false),
@@ -313,6 +320,30 @@ impl TtyExt {
     }
 
     /// Write bytes to stdout (fd 1) or stderr (fd 2) and flush.
+    fn read_line<'gc>(
+        agent: &mut Agent,
+        _this: Value,
+        _args: ArgumentsList,
+        gc: GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>> {
+        let mut input = String::new();
+        std::io::stdin().read_line(&mut input).map_err(|error| {
+            agent
+                .throw_exception(
+                    ExceptionType::Error,
+                    crate::ext::io_error::io_error_message(&error, "read line"),
+                    gc.nogc(),
+                )
+                .unbind()
+        })?;
+        Ok(Value::from_string(
+            agent,
+            input.trim_end_matches(['\r', '\n']).to_owned(),
+            gc.nogc(),
+        )
+        .unbind())
+    }
+
     fn write_bytes<'gc>(
         agent: &mut Agent,
         _this: Value,
@@ -325,10 +356,11 @@ impl TtyExt {
         };
         let data = match args.get(1) {
             Value::Uint8Array(array) => uint8_array_copy_to_vec(agent, array),
+            Value::String(text) => text.to_string_lossy(agent).into_owned().into_bytes(),
             _ => {
                 return Err(agent.throw_exception_with_static_message(
                     ExceptionType::TypeError,
-                    "write expects a Uint8Array",
+                    "write expects a string or Uint8Array",
                     gc.into_nogc(),
                 ));
             }

@@ -30,6 +30,7 @@ impl StreamsExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "streams",
             ops: vec![
                 ExtensionOp::new("internal_stream_encoding", codecs::encoding, 1, false),

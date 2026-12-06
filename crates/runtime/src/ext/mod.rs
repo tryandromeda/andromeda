@@ -13,8 +13,8 @@ mod crypto;
 mod fetch;
 mod ffi;
 mod file;
-#[cfg(not(feature = "virtualfs"))]
 mod fs;
+#[cfg(feature = "serve")]
 mod http;
 mod io_error;
 #[cfg(feature = "storage")]
@@ -49,8 +49,8 @@ pub use crypto::*;
 pub use fetch::*;
 pub use ffi::*;
 pub use file::*;
-#[cfg(not(feature = "virtualfs"))]
 pub use fs::*;
+#[cfg(feature = "serve")]
 pub use http::*;
 #[cfg(feature = "storage")]
 pub use local_storage::*;

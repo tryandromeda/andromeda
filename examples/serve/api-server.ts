@@ -1,6 +1,8 @@
+import { serve } from "andromeda:http";
+
 console.log("API Server starting...\n");
 
-Andromeda.serve((req) => {
+serve((req) => {
   const url = new URL(req.url);
   const path = url.pathname;
   const method = req.method;

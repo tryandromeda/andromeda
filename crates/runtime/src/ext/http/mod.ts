@@ -5,9 +5,13 @@
 // HTTP/1.1 server with keep-alive, chunked request/response streaming, and WebSocket upgrades.
 // deno-lint-ignore-file no-explicit-any
 
+import { WS_UPGRADE_SYMBOL } from "andromeda-internal:websocket";
+export { upgradeWebSocket } from "andromeda-internal:websocket";
+export type { UpgradeWebSocketOptions } from "andromeda-internal:websocket";
+
 type ServeHandler = (req: Request) => Response | Promise<Response>;
 
-interface ServeOptions {
+export interface ServeOptions {
   port?: number;
   hostname?: string;
   handler?: ServeHandler;
@@ -330,11 +334,7 @@ async function handleConnection(
       const response = await handler(request);
 
       // Hand off upgraded WebSocket connections without closing the socket.
-      const upgradeSymbol = (globalThis as unknown as Record<string, symbol>)
-        .__andromeda_ws_upgrade_symbol;
-      const upgradedSocket = upgradeSymbol ?
-        (response as unknown as Record<symbol, unknown>)[upgradeSymbol] :
-        undefined;
+      const upgradedSocket = (response as unknown as Record<symbol, unknown>)[WS_UPGRADE_SYMBOL];
 
       if (
         upgradedSocket &&
@@ -446,7 +446,7 @@ async function handleConnection(
   }
 }
 
-async function serve(
+export async function serve(
   handlerOrOptions: ServeHandler | ServeOptions,
   maybeOptions?: ServeOptions,
 ): Promise<void> {
@@ -483,7 +483,7 @@ async function serve(
     }
     if (!options.entry) {
       throw new Error(
-        "Andromeda.serve({ parallel }) requires an `entry` URL. " +
+        "serve({ parallel }) requires an `entry` URL. " +
           "Pass `entry: import.meta.url` so workers can re-run the script.",
       );
     }
@@ -535,5 +535,3 @@ async function serve(
     }
   }
 }
-
-globalThis.__andromeda_http_serve = serve;

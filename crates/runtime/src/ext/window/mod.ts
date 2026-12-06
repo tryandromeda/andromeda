@@ -4,17 +4,21 @@
 
 // deno-lint-ignore-file no-explicit-any
 
-const __andromeda_window_registry: Map<number, AndromedaWindow> = new Map();
+const __andromeda_window_registry: Map<number, Window> = new Map();
 
 interface AndromedaWindowEvent {
   type: string;
   detail: any;
-  target: AndromedaWindow;
+  target: Window;
 }
 
 type AndromedaWindowListener = (event: AndromedaWindowEvent) => void;
 
-class AndromedaWindow {
+export class Window {
+  static mainloop(callback?: () => void | Promise<void>): Promise<void> {
+    return mainloop(callback);
+  }
+
   #rid: number;
   #closed = false;
   #title: string;
@@ -85,7 +89,7 @@ class AndromedaWindow {
       try {
         listener.call(this, event);
       } catch (err) {
-        console.error("[Andromeda.Window] listener threw:", err);
+        console.error("[Window] listener threw:", err);
       }
     }
     return true;
@@ -242,7 +246,7 @@ function __andromeda_window_poll(): Array<{
   }
 }
 
-async function __andromeda_window_mainloop(
+export async function mainloop(
   callback?: () => void | Promise<void>,
 ): Promise<void> {
   // Run until every registered window is closed. If the user's callback
@@ -274,7 +278,6 @@ async function __andromeda_window_mainloop(
     }
   }
 }
-// @ts-ignore cross-file handoff
-(globalThis as any).__andromeda_window_class = AndromedaWindow;
-// @ts-ignore cross-file handoff
-(globalThis as any).__andromeda_window_mainloop = __andromeda_window_mainloop;
+export function createWindow(options: ConstructorParameters<typeof Window>[0] = {}): Window {
+  return new Window(options);
+}

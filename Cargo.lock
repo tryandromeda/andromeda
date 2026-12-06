@@ -209,6 +209,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "futures",
+ "getrandom 0.4.2",
  "hotpath",
  "image",
  "libc",

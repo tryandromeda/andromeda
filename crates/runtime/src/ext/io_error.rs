@@ -2,11 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! I/O errors as `"<Kind>: <message>"` strings, which the JS side maps to `Andromeda.errors` classes.
+//! Error kinds shared by the filesystem and socket modules.
 
 use std::io::{Error, ErrorKind};
 
-/// The `Andromeda.errors` class name for an I/O error, or "Error" when none fits.
+use andromeda_core::ExtensionModule;
+
+pub(crate) const IO_MODULE: ExtensionModule =
+    ExtensionModule::new("andromeda-internal:io", include_str!("./io.ts"));
+
+/// The JavaScript error class name for an I/O error.
 pub(crate) fn error_kind_name(error: &Error) -> &'static str {
     #[cfg(unix)]
     if let Some(code) = error.raw_os_error() {

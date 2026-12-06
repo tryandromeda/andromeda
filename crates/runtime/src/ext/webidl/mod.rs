@@ -11,6 +11,7 @@ impl WebIDLExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "webidl",
             ops: vec![],
             storage: None,

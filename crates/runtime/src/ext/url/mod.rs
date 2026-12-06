@@ -34,6 +34,7 @@ impl URLExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "url",
             ops: vec![
                 ExtensionOp::new("internal_url_pattern_parse", pattern::parse, 1, false),

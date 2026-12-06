@@ -1,22 +1,34 @@
-// Tests for WHATWG WebSocket client and Deno-compatible Andromeda.upgradeWebSocket server upgrade.
+// Tests for WHATWG WebSocket client and Deno-compatible upgradeWebSocket server upgrade.
+
+import { exit } from "andromeda:process";
+import { serve, upgradeWebSocket } from "andromeda:http";
+import { sleep } from "andromeda:time";
 
 const PORT = 18201;
 
-Andromeda.serve((req) => {
+if ("Andromeda" in globalThis || typeof crypto !== "undefined") {
+  throw new Error("This test expects only HTTP and socket capabilities");
+}
+const deadline = setTimeout(() => {
+  console.error("WebSocket test timed out");
+  exit(1);
+}, 15_000);
+
+serve((req) => {
   const url = new URL(req.url);
   if (url.pathname === "/health") {
     return new Response("ok");
   }
   if (url.pathname === "/bad-upgrade") {
     try {
-      Andromeda.upgradeWebSocket(req);
+      upgradeWebSocket(req);
       return new Response("should have thrown", { status: 500 });
     } catch (err) {
       return new Response(err instanceof TypeError ? "type-error" : "other", { status: 400 });
     }
   }
   if (url.pathname === "/ws") {
-    const { socket, response } = Andromeda.upgradeWebSocket(req, {
+    const { socket, response } = upgradeWebSocket(req, {
       protocol: "echo-v1",
     });
     socket.binaryType = "arraybuffer";
@@ -38,7 +50,7 @@ Andromeda.serve((req) => {
   return new Response("not found", { status: 404 });
 }, { hostname: "127.0.0.1", port: PORT });
 
-await Andromeda.sleep(150);
+await sleep(150);
 
 // 1. Non-upgrade request to upgradeWebSocket throws TypeError.
 const badRes = await fetch(`http://127.0.0.1:${PORT}/bad-upgrade`);
@@ -102,5 +114,6 @@ if (!closeInfo || closeInfo.code !== 1000 || closeInfo.reason !== "goodbye" || !
   throw new Error(`Unexpected CloseEvent: ${JSON.stringify(closeInfo)}`);
 }
 
+clearTimeout(deadline);
 console.log("websocket.test: all checks passed");
-Andromeda.exit(0);
+exit(0);

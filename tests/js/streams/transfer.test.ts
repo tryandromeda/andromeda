@@ -1,3 +1,5 @@
+import { exit } from "andromeda:process";
+
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
@@ -27,7 +29,7 @@ function cloneError(action: () => unknown): void {
 const delay = () => new Promise((resolve) => setTimeout(resolve, 10));
 const watchdog = setTimeout(() => {
   console.error("Stream transfers timed out");
-  Andromeda.exit(1);
+  exit(1);
 }, 60000);
 const worker = new Worker(new URL("./transfer.worker.ts", import.meta.url), {
   type: "module",

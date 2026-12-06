@@ -47,6 +47,7 @@ impl SqliteExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
         Extension {
+            modules: &[],
             name: "sqlite",
             ops: vec![
                 ExtensionOp::new(

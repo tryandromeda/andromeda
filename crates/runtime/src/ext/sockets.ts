@@ -4,6 +4,13 @@
 
 // The WinterTC Sockets API (https://sockets-api.proposal.wintertc.org/), served as "andromeda:sockets".
 
+import { connectConnection, connectTls, startTls } from "andromeda-internal:connection";
+import type { Addr, Conn } from "andromeda-internal:connection";
+
+export { Conn, Listener, connectConnection, connectTls, listen, startTls } from "andromeda-internal:connection";
+export type { Addr, TlsSettings } from "andromeda-internal:connection";
+export { errors } from "andromeda-internal:io";
+
 export interface SocketAddress {
   hostname: string;
   port: number;
@@ -93,7 +100,7 @@ function toBytes(chunk: BufferSource | string): Uint8Array {
 }
 
 /** "host:port" (or "[v6]:port") for TCP, the path for Unix sockets. */
-function formatAddr(addr: Andromeda.Addr): string {
+function formatAddr(addr: Addr): string {
   if (addr.transport !== "tcp") return addr.path;
   return addr.hostname.includes(":") ? `[${addr.hostname}]:${addr.port}` : `${addr.hostname}:${addr.port}`;
 }
@@ -102,7 +109,7 @@ function formatAddr(addr: Andromeda.Addr): string {
 export class Socket {
   #address: SocketAddress;
   #options: NormalizedOptions;
-  #conn: Promise<Andromeda.Conn>;
+  #conn: Promise<Conn>;
   #readable: ReadableStream<Uint8Array>;
   #writable: WritableStream<BufferSource | string>;
   #readController!: ReadableStreamDefaultController<Uint8Array>;
@@ -121,7 +128,7 @@ export class Socket {
     token: symbol,
     address: SocketAddress,
     options: NormalizedOptions,
-    conn: Promise<Andromeda.Conn>,
+    conn: Promise<Conn>,
   ) {
     if (token !== kCreate) throw new TypeError("Illegal constructor; use connect()");
     this.#address = address;
@@ -161,7 +168,7 @@ export class Socket {
         this.#readController = controller;
       },
       pull: async (controller) => {
-        let c: Andromeda.Conn;
+        let c: Conn;
         try {
           c = await this.#conn;
         } catch {
@@ -270,7 +277,7 @@ export class Socket {
     this.#resolveClosed();
     const options: NormalizedOptions = { ...this.#options, secureTransport: "on" };
     const tls = this.#conn.then((c) =>
-      Andromeda.startTls(c, {
+      startTls(c, {
         hostname: this.#address.hostname,
         serverName: options.sni ?? undefined,
         alpnProtocols: options.alpn,
@@ -327,13 +334,13 @@ export function connect(address: AnySocketAddress, options?: SocketOptions): Soc
   const target = parseAddress(address);
   const normalized = normalizeOptions(options);
   const conn = normalized.secureTransport === "on" ?
-    Andromeda.connectTls({
+    connectTls({
       hostname: target.hostname,
       port: target.port,
       serverName: normalized.sni ?? undefined,
       alpnProtocols: normalized.alpn,
     }) :
-    Andromeda.connect({ hostname: target.hostname, port: target.port });
+    connectConnection({ hostname: target.hostname, port: target.port });
   // The Socket reports a failed connection through opened/closed and the streams
   conn.catch(() => {});
   return new Socket(kCreate, target, normalized, conn);
