@@ -149,7 +149,7 @@ assert(Example.length === 1 && Example.prototype.accept.length === 1, 'Incorrect
 throws(() => new Example());
 throws(() => sample.accept());
 assert(sample.accept('a', 'b') === 'ab', 'Optional arguments lost');
-assert(sample.accept('a', null) === 'anull', 'Null was treated as an omitted argument');
+assert(sample.accept('x', null) === 'xnull', 'Null was treated as an omitted argument');
 assert(sample.index(-1) === 4294967295 && sample.index(4294967297) === 1, 'WebIDL integer conversion must wrap');
 assert(sample.optional_index(-1) === 4294967295 && sample.optional_index(null) === 0 && sample.optional_index() === null, 'Optional WebIDL integer conversion must wrap and preserve omission');
 assert(sample.echo('echo') === 'echo' && !Object.hasOwn(Example, 'echo'), 'Raw receiver instance method was registered static');
