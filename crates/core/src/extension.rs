@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use nova_vm::{
     ecmascript::{
         Agent, Behaviour, BuiltinFunctionArgs, HostDefined, InternalMethods, Object,
-        OrdinaryObject, PropertyDescriptor, PropertyKey, RegularFn, Value, create_builtin_function,
-        parse_module,
+        OrdinaryObject, PropertyDescriptor, PropertyKey, RegularFn, String as NovaString,
+        SyntheticModule, Value, create_builtin_function, create_synthetic_module, parse_module,
     },
     engine::{Bindable, GcScope, Global, Scopable},
 };
@@ -19,15 +19,34 @@ use crate::{
 
 mod resolve;
 
+pub type NativeModuleInit =
+    fn(&mut Agent, &mut GcScope<'_, '_>) -> RuntimeResult<Vec<(&'static str, Value<'static>)>>;
+
+#[derive(Clone, Copy)]
+pub enum ExtensionModuleKind {
+    Source(&'static str),
+    Native(NativeModuleInit),
+}
+
 #[derive(Clone, Copy)]
 pub struct ExtensionModule {
     pub specifier: &'static str,
-    pub source: &'static str,
+    pub kind: ExtensionModuleKind,
 }
 
 impl ExtensionModule {
     pub const fn new(specifier: &'static str, source: &'static str) -> Self {
-        Self { specifier, source }
+        Self {
+            specifier,
+            kind: ExtensionModuleKind::Source(source),
+        }
+    }
+
+    pub const fn native(specifier: &'static str, init: NativeModuleInit) -> Self {
+        Self {
+            specifier,
+            kind: ExtensionModuleKind::Native(init),
+        }
     }
 }
 
@@ -129,8 +148,23 @@ impl ExtensionSet {
         &mut self,
         agent: &mut Agent,
         global_object: Object,
+        gc: GcScope<'_, '_>,
+    ) -> RuntimeResult<Vec<(&'static str, SyntheticModule<'static>)>> {
+        self.install_with(agent, global_object, gc, |_, _, _, _| {})
+    }
+
+    pub fn install_with(
+        &mut self,
+        agent: &mut Agent,
+        global_object: Object,
         mut gc: GcScope<'_, '_>,
-    ) -> RuntimeResult<()> {
+        mut on_native_module: impl FnMut(
+            &mut Agent,
+            &'static str,
+            SyntheticModule<'static>,
+            nova_vm::engine::NoGcScope<'_, '_>,
+        ),
+    ) -> RuntimeResult<Vec<(&'static str, SyntheticModule<'static>)>> {
         let operations =
             OrdinaryObject::create_empty_object(agent, gc.nogc()).scope(agent, gc.nogc());
         let property_key = PropertyKey::from_static_str(agent, "__andromeda__", gc.nogc());
@@ -166,10 +200,40 @@ impl ExtensionSet {
                 &mut gc,
             )?;
         }
+        let mut synthetic_modules = Vec::new();
+        for extension in &self.extensions {
+            for module in extension.modules {
+                if let ExtensionModuleKind::Native(init) = module.kind {
+                    let raw_exports = init(agent, &mut gc)?;
+                    let exports: Vec<(NovaString<'static>, Value<'static>)> = raw_exports
+                        .into_iter()
+                        .map(|(name, value)| {
+                            (
+                                NovaString::from_static_str(agent, name, gc.nogc()).unbind(),
+                                value,
+                            )
+                        })
+                        .collect();
+                    let realm = agent.current_realm(gc.nogc());
+                    let host_defined =
+                        Some(std::rc::Rc::new(module.specifier.to_owned()) as HostDefined);
+                    let synthetic = create_synthetic_module(
+                        agent,
+                        realm,
+                        &exports,
+                        host_defined,
+                        gc.nogc(),
+                    )
+                    .unbind();
+                    on_native_module(agent, module.specifier, synthetic, gc.nogc());
+                    synthetic_modules.push((module.specifier, synthetic));
+                }
+            }
+        }
         for extension in &self.extensions {
             extension.run_bootstrap(agent, &mut gc)?;
         }
-        Ok(())
+        Ok(synthetic_modules)
     }
 }
 

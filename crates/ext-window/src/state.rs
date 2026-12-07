@@ -63,6 +63,7 @@ pub struct WindowData {
     pub closed: bool,
     pub surface: Option<wgpu::Surface<'static>>,
     pub surface_config: Option<wgpu::SurfaceConfiguration>,
+    pub cached_blit: Option<(u32, wgpu::BindGroup)>,
 }
 
 /// Shared GPU resources keep canvas and window textures compatible.
@@ -331,6 +332,7 @@ impl ApplicationHandler<()> for WindowingApp {
                             closed: false,
                             surface: None,
                             surface_config: None,
+                            cached_blit: None,
                         },
                     );
                     self.rid_by_window_id.insert(window_id, create.rid);

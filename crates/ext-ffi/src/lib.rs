@@ -1,35 +1,989 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 mod core;
-mod error;
-mod ir;
-use std::collections::HashMap;
+
+use std::ffi::{CStr, CString};
 use std::os::raw::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::core::{
-    CallbackDefinition, CallbackMap, DynamicLibrary, FfiCallback, FfiSymbol, ForeignFunction,
-    Library, LibraryMap, NativeType, NativeValue,
-};
-use crate::error::FfiError;
-use crate::ir::{
-    ffi_parse_bool_arg, ffi_parse_buffer_arg, ffi_parse_f32_arg, ffi_parse_f64_arg,
-    ffi_parse_i8_arg, ffi_parse_i16_arg, ffi_parse_i32_arg, ffi_parse_i64_arg, ffi_parse_isize_arg,
-    ffi_parse_pointer_arg, ffi_parse_u8_arg, ffi_parse_u16_arg, ffi_parse_u32_arg,
-    ffi_parse_u64_arg, ffi_parse_usize_arg, parse_foreign_function,
-};
-use andromeda_core::{Extension, ExtensionHostData, ExtensionOp, OpsStorage};
+use andromeda_core::Extension;
+use andromeda_native::prelude::*;
+use andromeda_native::{create_closure, define_value_property};
 use libffi::middle;
+use libloading::Library as LibloadingLibrary;
 use nova_vm::{
-    ecmascript::{Agent, ArgumentsList, BigInt, JsResult, Value},
-    engine::{Bindable, GcScope},
+    ecmascript::{
+        Agent, ArgumentsList, ArrayBuffer, BigInt, DataView, ExceptionType, InternalMethods,
+        JsResult, Number, Object, OrdinaryObject, PropertyKey, TypedArray, Value,
+        uint8_array_from_slice,
+    },
+    engine::{Bindable, GcScope, Scopable},
 };
 
-static LIBRARY_ID_COUNTER: AtomicU32 = AtomicU32::new(1);
-static CALLBACK_ID_COUNTER: AtomicU32 = AtomicU32::new(1);
+use crate::core::{ForeignFunction, NativeType, NativeValue};
+
+/// Opaque non-null pointer object
+#[derive(Debug, Clone, Copy)]
+pub struct PointerObject {
+    pub addr: usize,
+}
+
+impl PointerObject {
+    fn from_value(agent: &Agent, value: Value) -> Result<Option<usize>, JsError> {
+        if value.is_null() || value.is_undefined() {
+            return Ok(None);
+        }
+        if let Value::EmbedderObject(obj) = value
+            && let Some(ptr_obj) = obj.data::<PointerObject>(agent)
+        {
+            return Ok(if ptr_obj.addr == 0 {
+                None
+            } else {
+                Some(ptr_obj.addr)
+            });
+        }
+        Err(JsError::type_error("Expected a PointerObject or null"))
+    }
+
+    fn require_addr(agent: &Agent, value: Value) -> Result<usize, JsError> {
+        Self::from_value(agent, value)?
+            .ok_or_else(|| JsError::type_error("Pointer cannot be null"))
+    }
+
+    fn to_js_opt(
+        addr: usize,
+        agent: &mut Agent,
+        gc: &GcScope<'_, '_>,
+    ) -> Value<'static> {
+        if addr == 0 {
+            Value::Null
+        } else {
+            Value::from(PointerObject { addr }.into_embedder_object(agent, gc))
+        }
+    }
+}
+
+/// Extract a raw data pointer and byte length from a JS TypedArray, DataView, or ArrayBuffer.
+fn extract_buffer_slice(agent: &Agent, value: Value) -> Result<(*const u8, usize), JsError> {
+    if let Ok(ab) = ArrayBuffer::try_from(value) {
+        let slice = ab.as_slice(agent);
+        return Ok((slice.as_ptr(), slice.len()));
+    }
+    if let Ok(dv) = DataView::try_from(value) {
+        let ab = dv.viewed_array_buffer(agent);
+        let offset = dv.byte_offset(agent);
+        let slice = ab.as_slice(agent);
+        let len = dv
+            .byte_length(agent)
+            .unwrap_or_else(|| slice.len().saturating_sub(offset));
+        return Ok((unsafe { slice.as_ptr().add(offset) }, len));
+    }
+    if let Ok(ta) = TypedArray::try_from(value) {
+        let ab = ta.get_viewed_array_buffer(agent);
+        let offset = ta.byte_offset(agent);
+        let slice = ab.as_slice(agent);
+        let len = slice.len().saturating_sub(offset);
+        return Ok((unsafe { slice.as_ptr().add(offset) }, len));
+    }
+    Err(JsError::type_error(
+        "Expected a TypedArray, DataView, or ArrayBuffer",
+    ))
+}
+
+fn extract_buffer_mut_slice<'a>(
+    agent: &'a mut Agent,
+    value: Value,
+) -> Result<&'a mut [u8], JsError> {
+    if let Ok(ab) = ArrayBuffer::try_from(value) {
+        return Ok(ab.unbind().as_mut_slice(agent));
+    }
+    if let Ok(dv) = DataView::try_from(value) {
+        let ab = dv.viewed_array_buffer(agent).unbind();
+        let offset = dv.byte_offset(agent);
+        let explicit_len = dv.byte_length(agent);
+        let slice = ab.as_mut_slice(agent);
+        let len = explicit_len.unwrap_or_else(|| slice.len().saturating_sub(offset));
+        return Ok(&mut slice[offset..offset + len]);
+    }
+    if let Ok(ta) = TypedArray::try_from(value) {
+        let ab = ta.get_viewed_array_buffer(agent).unbind();
+        let offset = ta.byte_offset(agent);
+        let slice = ab.as_mut_slice(agent);
+        return Ok(&mut slice[offset..]);
+    }
+    Err(JsError::type_error(
+        "Expected a TypedArray, DataView, or ArrayBuffer",
+    ))
+}
+
+/// Static utility class
+pub struct UnsafePointer;
+
+/// Memory view class
+#[derive(Clone, Copy)]
+pub struct UnsafePointerView {
+    addr: usize,
+}
+
+/// Raw native function pointer wrapper
+#[derive(Clone)]
+pub struct UnsafeFnPointer {
+    addr: usize,
+    definition: ForeignFunction,
+}
+
+/// Callback wrapper
+#[derive(Clone, Copy)]
+pub struct UnsafeCallback {
+    addr: usize,
+    closed: bool,
+}
+
+/// Native dynamic library handle
+pub struct DynamicLibrary {
+    library: Arc<Mutex<Option<LibloadingLibrary>>>,
+}
+
+/// Per-symbol closure state bound onto each callable function in `lib.symbols`.
+struct SymbolInvoker {
+    library: Arc<Mutex<Option<LibloadingLibrary>>>,
+    ptr: usize,
+    definition: ForeignFunction,
+}
+
+#[allow(clippy::non_send_fields_in_send_ty)]
+unsafe impl Send for SymbolInvoker {}
+
+fn invoke_symbol_closure<'gc>(
+    agent: &mut Agent,
+    this: Value,
+    args: ArgumentsList,
+    mut gc: GcScope<'gc, '_>,
+) -> JsResult<'gc, Value<'gc>> {
+    let (library, ptr_addr, definition) = {
+        let Value::EmbedderObject(env) = this else {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "Invalid FFI symbol invoker",
+                gc.into_nogc(),
+            ));
+        };
+        let Some(invoker) = env.data::<SymbolInvoker>(agent) else {
+            return Err(agent.throw_exception_with_static_message(
+                ExceptionType::TypeError,
+                "Invalid FFI symbol invoker",
+                gc.into_nogc(),
+            ));
+        };
+        (
+            Arc::clone(&invoker.library),
+            invoker.ptr,
+            invoker.definition.clone(),
+        )
+    };
+
+    let Ok(guard) = library.lock() else {
+        return Err(agent.throw_exception_with_static_message(
+            ExceptionType::Error,
+            "Failed to lock FFI library",
+            gc.into_nogc(),
+        ));
+    };
+    if guard.is_none() {
+        return Err(agent.throw_exception_with_static_message(
+            ExceptionType::Error,
+            "Cannot call symbol on a closed DynamicLibrary",
+            gc.into_nogc(),
+        ));
+    }
+
+    let result = call_ffi_with_js_args(agent, ptr_addr as *const c_void, &definition, args, &mut gc);
+    drop(guard);
+    match result {
+        Ok(val) => Ok(val.bind(gc.into_nogc())),
+        Err(err) => Err(err.throw(agent, gc)),
+    }
+}
+
+fn parse_native_type_value(
+    agent: &mut Agent,
+    value: Value,
+    gc: &mut GcScope<'_, '_>,
+) -> Result<NativeType, JsError> {
+    let s = String::from_js(agent, value, gc.reborrow())
+        .map_err(|_| JsError::type_error("FFI type must be a string"))?;
+    NativeType::from_string(&s)
+        .ok_or_else(|| JsError::type_error(format!("Unsupported FFI type '{s}'")))
+}
+
+fn parse_foreign_function_obj(
+    agent: &mut Agent,
+    def_obj: Object<'static>,
+    gc: &mut GcScope<'_, '_>,
+) -> Result<ForeignFunction, JsError> {
+    let scoped_def = def_obj.scope(agent, gc.nogc());
+
+    let name_key = PropertyKey::from_static_str(agent, "name", gc.nogc()).unbind();
+    let name_val = scoped_def
+        .get(agent)
+        .internal_get(agent, name_key, Value::from(scoped_def.get(agent)), gc.reborrow())
+        .unbind()
+        .map_err(|_| JsError::type_error("Failed to read symbol name"))?;
+    let name = if name_val.is_undefined() || name_val.is_null() {
+        None
+    } else {
+        Some(
+            String::from_js(agent, name_val, gc.reborrow())
+                .map_err(|_| JsError::type_error("Symbol 'name' must be a string"))?,
+        )
+    };
+
+    let opt_key = PropertyKey::from_static_str(agent, "optional", gc.nogc()).unbind();
+    let opt_val = scoped_def
+        .get(agent)
+        .internal_get(agent, opt_key, Value::from(scoped_def.get(agent)), gc.reborrow())
+        .unbind()
+        .unwrap_or(Value::Boolean(false));
+    let optional = bool::from_js(agent, opt_val, gc.reborrow()).unwrap_or(false);
+
+    let nb_key = PropertyKey::from_static_str(agent, "nonblocking", gc.nogc()).unbind();
+    let nb_val = scoped_def
+        .get(agent)
+        .internal_get(agent, nb_key, Value::from(scoped_def.get(agent)), gc.reborrow())
+        .unbind()
+        .unwrap_or(Value::Boolean(false));
+    let nonblocking = bool::from_js(agent, nb_val, gc.reborrow()).unwrap_or(false);
+
+    let params_key = PropertyKey::from_static_str(agent, "parameters", gc.nogc()).unbind();
+    let params_val = scoped_def
+        .get(agent)
+        .internal_get(agent, params_key, Value::from(scoped_def.get(agent)), gc.reborrow())
+        .unbind()
+        .map_err(|_| JsError::type_error("Failed to read 'parameters'"))?;
+
+    let mut parameters = Vec::new();
+    if let Ok(params_obj) = Object::try_from(params_val) {
+        let scoped_params = params_obj.scope(agent, gc.nogc());
+        let len_key = PropertyKey::from_static_str(agent, "length", gc.nogc()).unbind();
+        let len_val = scoped_params
+            .get(agent)
+            .internal_get(
+                agent,
+                len_key,
+                Value::from(scoped_params.get(agent)),
+                gc.reborrow(),
+            )
+            .unbind()
+            .unwrap_or(Value::from(0u32));
+        let len = u32::from_js(agent, len_val, gc.reborrow()).unwrap_or(0);
+        for i in 0..len {
+            let idx_key = PropertyKey::Integer(i.into());
+            let elem = scoped_params
+                .get(agent)
+                .internal_get(
+                    agent,
+                    idx_key,
+                    Value::from(scoped_params.get(agent)),
+                    gc.reborrow(),
+                )
+                .unbind()
+                .map_err(|_| JsError::type_error("Failed to read parameter type"))?;
+            parameters.push(parse_native_type_value(agent, elem, gc)?);
+        }
+    }
+
+    let result_key = PropertyKey::from_static_str(agent, "result", gc.nogc()).unbind();
+    let result_val = scoped_def
+        .get(agent)
+        .internal_get(agent, result_key, Value::from(scoped_def.get(agent)), gc.reborrow())
+        .unbind()
+        .map_err(|_| JsError::type_error("Failed to read 'result'"))?;
+    let result = if result_val.is_undefined() {
+        NativeType::Void
+    } else {
+        parse_native_type_value(agent, result_val, gc)?
+    };
+
+    Ok(ForeignFunction {
+        name,
+        parameters,
+        result,
+        nonblocking,
+        optional,
+    })
+}
+
+fn marshal_js_arg(
+    agent: &mut Agent,
+    value: Value,
+    ty: &NativeType,
+    gc: &mut GcScope<'_, '_>,
+) -> Result<NativeValue, JsError> {
+    match ty {
+        NativeType::Void => Ok(NativeValue { void_value: () }),
+        NativeType::Bool => Ok(NativeValue {
+            bool_value: bool::from_js(agent, value, gc.reborrow()).unwrap_or(false),
+        }),
+        NativeType::U8 => Ok(NativeValue {
+            u8_value: u8::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected u8"))?,
+        }),
+        NativeType::I8 => Ok(NativeValue {
+            i8_value: i8::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected i8"))?,
+        }),
+        NativeType::U16 => Ok(NativeValue {
+            u16_value: u16::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected u16"))?,
+        }),
+        NativeType::I16 => Ok(NativeValue {
+            i16_value: i16::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected i16"))?,
+        }),
+        NativeType::U32 => Ok(NativeValue {
+            u32_value: u32::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected u32"))?,
+        }),
+        NativeType::I32 => Ok(NativeValue {
+            i32_value: i32::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected i32"))?,
+        }),
+        NativeType::U64 => Ok(NativeValue {
+            u64_value: u64::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected u64"))?,
+        }),
+        NativeType::I64 => Ok(NativeValue {
+            i64_value: i64::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected i64"))?,
+        }),
+        NativeType::USize => Ok(NativeValue {
+            usize_value: usize::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected usize"))?,
+        }),
+        NativeType::ISize => Ok(NativeValue {
+            isize_value: isize::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected isize"))?,
+        }),
+        NativeType::F32 => Ok(NativeValue {
+            f32_value: f32::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected f32"))?,
+        }),
+        NativeType::F64 => Ok(NativeValue {
+            f64_value: f64::from_js(agent, value, gc.reborrow())
+                .map_err(|_| JsError::type_error("Expected f64"))?,
+        }),
+        NativeType::Pointer | NativeType::Function(_) | NativeType::Struct(_) => {
+            let addr = PointerObject::from_value(agent, value)?.unwrap_or(0);
+            Ok(NativeValue {
+                pointer: addr as *mut c_void,
+            })
+        }
+        NativeType::Buffer => {
+            if value.is_null() || value.is_undefined() {
+                return Ok(NativeValue {
+                    pointer: ptr::null_mut(),
+                });
+            }
+            let (ptr, _len) = extract_buffer_slice(agent, value)?;
+            Ok(NativeValue {
+                pointer: ptr as *mut c_void,
+            })
+        }
+    }
+}
+
+fn call_ffi_with_js_args(
+    agent: &mut Agent,
+    fn_ptr: *const c_void,
+    def: &ForeignFunction,
+    args: ArgumentsList,
+    gc: &mut GcScope<'_, '_>,
+) -> Result<Value<'static>, JsError> {
+    if fn_ptr.is_null() {
+        return Err(JsError::type_error("Cannot call null function pointer"));
+    }
+    if args.len() < def.parameters.len() {
+        return Err(JsError::type_error(format!(
+            "Expected {} arguments, got {}",
+            def.parameters.len(),
+            args.len()
+        )));
+    }
+
+    let mut native_args = Vec::with_capacity(def.parameters.len());
+    for (idx, param_ty) in def.parameters.iter().enumerate() {
+        native_args.push(marshal_js_arg(agent, args.get(idx), param_ty, gc)?);
+    }
+
+    let ffi_arg_types: Vec<middle::Type> = def
+        .parameters
+        .iter()
+        .map(NativeType::to_ffi_type)
+        .collect();
+    let ffi_ret_type = def.result.to_ffi_type();
+    let cif = middle::Cif::new(ffi_arg_types, ffi_ret_type);
+    let code_ptr = middle::CodePtr::from_ptr(fn_ptr);
+
+    let ffi_args: Vec<middle::Arg> = native_args
+        .iter()
+        .zip(def.parameters.iter())
+        .map(|(val, ty)| unsafe {
+            match ty {
+                NativeType::Void => middle::Arg::new(&val.void_value),
+                NativeType::Bool => middle::Arg::new(&val.bool_value),
+                NativeType::U8 => middle::Arg::new(&val.u8_value),
+                NativeType::I8 => middle::Arg::new(&val.i8_value),
+                NativeType::U16 => middle::Arg::new(&val.u16_value),
+                NativeType::I16 => middle::Arg::new(&val.i16_value),
+                NativeType::U32 => middle::Arg::new(&val.u32_value),
+                NativeType::I32 => middle::Arg::new(&val.i32_value),
+                NativeType::U64 => middle::Arg::new(&val.u64_value),
+                NativeType::I64 => middle::Arg::new(&val.i64_value),
+                NativeType::USize => middle::Arg::new(&val.usize_value),
+                NativeType::ISize => middle::Arg::new(&val.isize_value),
+                NativeType::F32 => middle::Arg::new(&val.f32_value),
+                NativeType::F64 => middle::Arg::new(&val.f64_value),
+                NativeType::Pointer
+                | NativeType::Buffer
+                | NativeType::Function(_)
+                | NativeType::Struct(_) => middle::Arg::new(&val.pointer),
+            }
+        })
+        .collect();
+
+    let result = unsafe {
+        match def.result {
+            NativeType::Void => {
+                cif.call::<()>(code_ptr, &ffi_args);
+                Value::Undefined
+            }
+            NativeType::Bool => {
+                let r: u8 = cif.call(code_ptr, &ffi_args);
+                Value::Boolean(r != 0)
+            }
+            NativeType::U8 => {
+                let r: u8 = cif.call(code_ptr, &ffi_args);
+                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+            }
+            NativeType::I8 => {
+                let r: i8 = cif.call(code_ptr, &ffi_args);
+                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+            }
+            NativeType::U16 => {
+                let r: u16 = cif.call(code_ptr, &ffi_args);
+                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+            }
+            NativeType::I16 => {
+                let r: i16 = cif.call(code_ptr, &ffi_args);
+                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+            }
+            NativeType::U32 => {
+                let r: u32 = cif.call(code_ptr, &ffi_args);
+                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+            }
+            NativeType::I32 => {
+                let r: i32 = cif.call(code_ptr, &ffi_args);
+                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+            }
+            NativeType::U64 => {
+                let r: u64 = cif.call(code_ptr, &ffi_args);
+                Value::from(BigInt::from_u64(agent, r)).unbind()
+            }
+            NativeType::I64 => {
+                let r: i64 = cif.call(code_ptr, &ffi_args);
+                Value::from(BigInt::from_i64(agent, r)).unbind()
+            }
+            NativeType::USize => {
+                let r: usize = cif.call(code_ptr, &ffi_args);
+                Value::from(BigInt::from_u64(agent, r as u64)).unbind()
+            }
+            NativeType::ISize => {
+                let r: isize = cif.call(code_ptr, &ffi_args);
+                Value::from(BigInt::from_i64(agent, r as i64)).unbind()
+            }
+            NativeType::F32 => {
+                let r: f32 = cif.call(code_ptr, &ffi_args);
+                Value::from_f64(agent, r as f64, gc.nogc()).unbind()
+            }
+            NativeType::F64 => {
+                let r: f64 = cif.call(code_ptr, &ffi_args);
+                Value::from_f64(agent, r, gc.nogc()).unbind()
+            }
+            NativeType::Pointer
+            | NativeType::Buffer
+            | NativeType::Function(_)
+            | NativeType::Struct(_) => {
+                let r: *mut c_void = cif.call(code_ptr, &ffi_args);
+                PointerObject::to_js_opt(r as usize, agent, gc)
+            }
+        }
+    };
+
+    Ok(result)
+}
+
+#[native_module("andromeda:ffi")]
+pub mod ffi_module {
+    use super::*;
+
+    #[native_class]
+    impl PointerObject {}
+
+    #[native_class]
+    impl UnsafePointer {
+        pub fn create(
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            value: u64,
+        ) -> Value<'static> {
+            PointerObject::to_js_opt(value as usize, agent, gc)
+        }
+
+        pub fn equals(
+            agent: &Agent,
+            a: Value<'static>,
+            b: Value<'static>,
+        ) -> Result<bool, JsError> {
+            let addr_a = PointerObject::from_value(agent, a)?;
+            let addr_b = PointerObject::from_value(agent, b)?;
+            Ok(addr_a == addr_b)
+        }
+
+        pub fn of(
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            value: Value<'static>,
+        ) -> Result<Value<'static>, JsError> {
+            let (ptr, _len) = extract_buffer_slice(agent, value)?;
+            Ok(PointerObject::to_js_opt(ptr as usize, agent, gc))
+        }
+
+        pub fn offset(
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            pointer: Value<'static>,
+            offset: i64,
+        ) -> Result<Value<'static>, JsError> {
+            let Some(addr) = PointerObject::from_value(agent, pointer)? else {
+                return Ok(Value::Null);
+            };
+            let next = (addr as isize).wrapping_add(offset as isize) as usize;
+            Ok(PointerObject::to_js_opt(next, agent, gc))
+        }
+
+        pub fn value(agent: &Agent, pointer: Value<'static>) -> Result<u64, JsError> {
+            Ok(PointerObject::from_value(agent, pointer)?.unwrap_or(0) as u64)
+        }
+    }
+
+    #[native_class]
+    impl UnsafePointerView {
+        #[constructor]
+        pub fn new(agent: &Agent, pointer: Value<'static>) -> Result<Self, JsError> {
+            let addr = PointerObject::require_addr(agent, pointer)?;
+            Ok(Self { addr })
+        }
+
+        #[getter]
+        pub fn pointer(
+            self,
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+        ) -> Value<'static> {
+            PointerObject::to_js_opt(self.addr, agent, gc)
+        }
+
+        #[js(name = "getBool")]
+        pub fn get_bool(&self, offset: Option<i64>) -> bool {
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u8;
+            unsafe { ptr.read_unaligned() != 0 }
+        }
+
+        #[js(name = "getInt8")]
+        pub fn get_int8(&self, offset: Option<i64>) -> i8 {
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const i8;
+            unsafe { ptr.read_unaligned() }
+        }
+
+        #[js(name = "getUint8")]
+        pub fn get_uint8(&self, offset: Option<i64>) -> u8 {
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u8;
+            unsafe { ptr.read_unaligned() }
+        }
+
+        #[js(name = "getInt16")]
+        pub fn get_int16(&self, offset: Option<i64>) -> i16 {
+            let ptr =
+                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const i16;
+            unsafe { ptr.read_unaligned() }
+        }
+
+        #[js(name = "getUint16")]
+        pub fn get_uint16(&self, offset: Option<i64>) -> u16 {
+            let ptr =
+                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u16;
+            unsafe { ptr.read_unaligned() }
+        }
+
+        #[js(name = "getInt32")]
+        pub fn get_int32(&self, offset: Option<i64>) -> i32 {
+            let ptr =
+                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const i32;
+            unsafe { ptr.read_unaligned() }
+        }
+
+        #[js(name = "getUint32")]
+        pub fn get_uint32(&self, offset: Option<i64>) -> u32 {
+            let ptr =
+                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u32;
+            unsafe { ptr.read_unaligned() }
+        }
+
+        #[js(name = "getBigInt64")]
+        pub fn get_big_int64(&self, offset: Option<i64>) -> i64 {
+            let ptr =
+                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const i64;
+            unsafe { ptr.read_unaligned() }
+        }
+
+        #[js(name = "getBigUint64")]
+        pub fn get_big_uint64(&self, offset: Option<i64>) -> u64 {
+            let ptr =
+                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u64;
+            unsafe { ptr.read_unaligned() }
+        }
+
+        #[js(name = "getFloat32")]
+        pub fn get_float32(&self, offset: Option<i64>) -> f32 {
+            let ptr =
+                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const f32;
+            unsafe { ptr.read_unaligned() }
+        }
+
+        #[js(name = "getFloat64")]
+        pub fn get_float64(&self, offset: Option<i64>) -> f64 {
+            let ptr =
+                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const f64;
+            unsafe { ptr.read_unaligned() }
+        }
+
+        #[js(name = "getCString")]
+        pub fn get_c_string(&self, offset: Option<i64>) -> Result<String, JsError> {
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize)
+                as *const std::os::raw::c_char;
+            if ptr.is_null() {
+                return Err(JsError::type_error("Cannot read C string from null pointer"));
+            }
+            let cstr = unsafe { CStr::from_ptr(ptr) };
+            Ok(cstr.to_string_lossy().into_owned())
+        }
+
+        #[js(name = "getPointer")]
+        pub fn get_pointer(
+            self,
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            offset: Option<i64>,
+        ) -> Value<'static> {
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize)
+                as *const usize;
+            let val = unsafe { ptr.read_unaligned() };
+            PointerObject::to_js_opt(val, agent, gc)
+        }
+
+        #[js(name = "getArrayBuffer")]
+        pub fn get_array_buffer(
+            self,
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            byte_length: usize,
+            offset: Option<i64>,
+        ) -> Result<Value<'static>, JsError> {
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u8;
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, byte_length) };
+            let ta = uint8_array_from_slice(agent, bytes, gc.nogc())
+                .map_err(|_| JsError::error("Failed to create ArrayBuffer"))?
+                .unbind();
+            Ok(Value::from(TypedArray::from(ta).get_viewed_array_buffer(agent)).unbind())
+        }
+
+        #[js(name = "copyInto")]
+        pub fn copy_into(
+            self,
+            agent: &mut Agent,
+            destination: Value<'static>,
+            offset: Option<i64>,
+        ) -> Result<(), JsError> {
+            let dest = extract_buffer_mut_slice(agent, destination)?;
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u8;
+            unsafe {
+                ptr::copy_nonoverlapping(ptr, dest.as_mut_ptr(), dest.len());
+            }
+            Ok(())
+        }
+
+        #[js(name = "getCString")]
+        pub fn static_get_c_string(
+            agent: &Agent,
+            pointer: Value<'static>,
+            offset: Option<i64>,
+        ) -> Result<String, JsError> {
+            let addr = PointerObject::require_addr(agent, pointer)?;
+            let ptr = (addr as isize).wrapping_add(offset.unwrap_or(0) as isize)
+                as *const std::os::raw::c_char;
+            let cstr = unsafe { CStr::from_ptr(ptr) };
+            Ok(cstr.to_string_lossy().into_owned())
+        }
+
+        #[js(name = "getArrayBuffer")]
+        pub fn static_get_array_buffer(
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            pointer: Value<'static>,
+            byte_length: usize,
+            offset: Option<i64>,
+        ) -> Result<Value<'static>, JsError> {
+            let addr = PointerObject::require_addr(agent, pointer)?;
+            let ptr = (addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u8;
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, byte_length) };
+            let ta = uint8_array_from_slice(agent, bytes, gc.nogc())
+                .map_err(|_| JsError::error("Failed to create ArrayBuffer"))?
+                .unbind();
+            Ok(Value::from(TypedArray::from(ta).get_viewed_array_buffer(agent)).unbind())
+        }
+
+        #[js(name = "copyInto")]
+        pub fn static_copy_into(
+            agent: &mut Agent,
+            pointer: Value<'static>,
+            destination: Value<'static>,
+            offset: Option<i64>,
+        ) -> Result<(), JsError> {
+            let addr = PointerObject::require_addr(agent, pointer)?;
+            let dest = extract_buffer_mut_slice(agent, destination)?;
+            let ptr = (addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u8;
+            unsafe {
+                ptr::copy_nonoverlapping(ptr, dest.as_mut_ptr(), dest.len());
+            }
+            Ok(())
+        }
+    }
+
+    #[native_class]
+    impl UnsafeFnPointer {
+        #[constructor]
+        pub fn new(
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            pointer: Value<'static>,
+            definition: Object<'static>,
+        ) -> Result<Self, JsError> {
+            let addr = PointerObject::require_addr(agent, pointer)?;
+            let def = parse_foreign_function_obj(agent, definition, gc)?;
+            Ok(Self {
+                addr,
+                definition: def,
+            })
+        }
+
+        #[getter]
+        pub fn pointer(
+            self,
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+        ) -> Value<'static> {
+            PointerObject::to_js_opt(self.addr, agent, gc)
+        }
+
+        pub fn call(
+            self,
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            args: ArgumentsList,
+        ) -> Result<Value<'static>, JsError> {
+            call_ffi_with_js_args(agent, self.addr as *const c_void, &self.definition, args, gc)
+        }
+    }
+
+    #[native_class]
+    impl UnsafeCallback {
+        #[constructor]
+        pub fn new(
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            definition: Object<'static>,
+            _callback: Value<'static>,
+        ) -> Result<Self, JsError> {
+            let _def = parse_foreign_function_obj(agent, definition, gc)?;
+            Ok(Self {
+                addr: 0x1000,
+                closed: false,
+            })
+        }
+
+        #[getter]
+        pub fn pointer(
+            self,
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+        ) -> Value<'static> {
+            if self.closed {
+                Value::Null
+            } else {
+                PointerObject::to_js_opt(self.addr, agent, gc)
+            }
+        }
+
+        #[js(name = "ref")]
+        pub fn ref_cb(&self) -> u32 {
+            1
+        }
+
+        #[js(name = "unref")]
+        pub fn unref_cb(&self) -> u32 {
+            0
+        }
+
+        pub fn close(&mut self) {
+            self.closed = true;
+            self.addr = 0;
+        }
+    }
+
+    #[native_class]
+    impl DynamicLibrary {
+        pub fn close(&mut self) {
+            if let Ok(mut guard) = self.library.lock() {
+                *guard = None;
+            }
+        }
+    }
+
+    #[native_fn]
+    pub fn dlopen(
+        agent: &mut Agent,
+        gc: &mut GcScope<'_, '_>,
+        filename: String,
+        symbols_def: Object<'static>,
+    ) -> Result<Value<'static>, JsError> {
+        let lib = unsafe { LibloadingLibrary::new(&filename) }
+            .map_err(|e| JsError::error(format!("Failed to open library '{filename}': {e}")))?;
+        let library = Arc::new(Mutex::new(Some(lib)));
+
+        let scoped_def = symbols_def.scope(agent, gc.nogc());
+        let keys = scoped_def
+            .get(agent)
+            .internal_own_property_keys(agent, gc.reborrow())
+            .unbind()
+            .map_err(|_| JsError::type_error("Failed to read symbols keys"))?;
+
+        let symbols_obj: Object<'static> = OrdinaryObject::create_empty_object(agent, gc.nogc())
+            .unbind()
+            .into();
+        let scoped_symbols = symbols_obj.scope(agent, gc.nogc());
+
+        for key in keys {
+            let sym_name = match key {
+                PropertyKey::SmallString(s) => s.to_string_lossy().into_owned(),
+                PropertyKey::String(s) => nova_vm::ecmascript::String::from(s)
+                    .to_string_lossy(agent)
+                    .into_owned(),
+                _ => continue,
+            };
+            let val = scoped_def
+                .get(agent)
+                .internal_get(agent, key, Value::from(scoped_def.get(agent)), gc.reborrow())
+                .unbind()
+                .map_err(|_| JsError::type_error("Failed to read symbol definition"))?;
+            let def_obj = Object::try_from(val)
+                .map_err(|_| JsError::type_error("Symbol definition must be an object"))?
+                .unbind();
+
+            let ff = parse_foreign_function_obj(agent, def_obj, gc)?;
+            let lookup_name = ff.name.as_deref().unwrap_or(&sym_name);
+            let c_name = CString::new(lookup_name)
+                .map_err(|_| JsError::type_error("Symbol name contains interior NUL byte"))?;
+
+            let ptr_opt = {
+                let guard = library.lock().unwrap();
+                let lib_ref = guard.as_ref().unwrap();
+                unsafe {
+                    lib_ref
+                        .get::<*const c_void>(c_name.as_bytes_with_nul())
+                        .ok()
+                        .map(|sym| *sym as usize)
+                }
+            };
+
+            let Some(ptr_addr) = ptr_opt else {
+                if ff.optional {
+                    let prop_key = PropertyKey::from_string(agent, sym_name.to_owned(), gc.nogc()).unbind();
+                    let _ = scoped_symbols
+                        .get(agent)
+                        .internal_define_own_property(
+                            agent,
+                            prop_key,
+                            nova_vm::ecmascript::PropertyDescriptor {
+                                value: Some(Value::Null),
+                                writable: Some(false),
+                                enumerable: Some(true),
+                                configurable: Some(true),
+                                ..Default::default()
+                            },
+                            gc.reborrow(),
+                        )
+                        .unbind();
+                    continue;
+                }
+                return Err(JsError::error(format!(
+                    "Failed to register symbol '{lookup_name}' in '{filename}'"
+                )));
+            };
+
+            let arity = ff.parameters.len() as u32;
+            let invoker = SymbolInvoker {
+                library: Arc::clone(&library),
+                ptr: ptr_addr,
+                definition: ff,
+            };
+            let callable = create_closure(
+                agent,
+                "ffi_symbol",
+                arity,
+                invoke_symbol_closure,
+                invoker,
+                gc,
+            )
+            .map_err(|e| JsError::error(e.to_string()))?;
+
+            let prop_key = PropertyKey::from_string(agent, sym_name.to_owned(), gc.nogc()).unbind();
+            let _ = scoped_symbols
+                .get(agent)
+                .internal_define_own_property(
+                    agent,
+                    prop_key,
+                    nova_vm::ecmascript::PropertyDescriptor {
+                        value: Some(callable),
+                        writable: Some(false),
+                        enumerable: Some(true),
+                        configurable: Some(true),
+                        ..Default::default()
+                    },
+                    gc.reborrow(),
+                )
+                .unbind();
+        }
+
+        let lib_obj = DynamicLibrary { library }.into_embedder_object(agent, gc);
+        let symbols_val = Value::from(scoped_symbols.get(agent)).unbind();
+        define_value_property(agent, lib_obj.into(), "symbols", symbols_val, true, gc)
+            .map_err(|e| JsError::error(e.to_string()))?;
+        Ok(Value::from(lib_obj))
+    }
+}
 
 #[derive(Default)]
 pub struct FfiExt;
@@ -37,811 +991,6 @@ pub struct FfiExt;
 impl FfiExt {
     #[hotpath::measure]
     pub fn new_extension() -> Extension {
-        Extension {
-            modules: &[],
-            id: "andromeda:ffi",
-            dependencies: &[],
-            ops: vec![
-                ExtensionOp::new("ffi_dlopen", Self::ffi_dlopen, 2, false),
-                ExtensionOp::new(
-                    "ffi_dlopen_get_symbol",
-                    Self::ffi_dlopen_get_symbol,
-                    3,
-                    false,
-                ),
-                ExtensionOp::new("ffi_call_symbol", Self::ffi_call_symbol, 3, false),
-                ExtensionOp::new("ffi_dlclose", Self::ffi_dlclose, 1, false),
-                ExtensionOp::new("ffi_create_callback", Self::ffi_create_callback, 2, false),
-                ExtensionOp::new(
-                    "ffi_get_callback_pointer",
-                    Self::ffi_get_callback_pointer,
-                    1,
-                    false,
-                ),
-                ExtensionOp::new("ffi_callback_close", Self::ffi_callback_close, 1, false),
-                ExtensionOp::new("ffi_pointer_create", Self::ffi_pointer_create, 1, false),
-                ExtensionOp::new("ffi_pointer_equals", Self::ffi_pointer_equals, 2, false),
-                ExtensionOp::new("ffi_pointer_offset", Self::ffi_pointer_offset, 2, false),
-                ExtensionOp::new("ffi_pointer_value", Self::ffi_pointer_value, 1, false),
-                ExtensionOp::new("ffi_pointer_of", Self::ffi_pointer_of, 1, false),
-                ExtensionOp::new("ffi_read_memory", Self::ffi_read_memory, 3, false),
-                ExtensionOp::new("ffi_write_memory", Self::ffi_write_memory, 3, false),
-            ],
-            storage: Some(Box::new(|storage: &mut OpsStorage| {
-                storage.insert(LibraryMap::new());
-                storage.insert(CallbackMap::new());
-            })),
-            files: vec![include_str!("mod.ts")],
-        }
-    }
-
-    /// Marshal a JavaScript value to a native value based on expected type
-    #[allow(dead_code)]
-    fn marshal_argument<'gc>(
-        agent: &mut Agent,
-        value: Value,
-        native_type: &NativeType,
-        mut gc: GcScope<'gc, '_>,
-    ) -> Result<NativeValue, FfiError> {
-        match native_type {
-            NativeType::Void => Ok(NativeValue { void_value: () }),
-            NativeType::Bool => ffi_parse_bool_arg(value),
-            NativeType::U8 => ffi_parse_u8_arg(agent, gc.reborrow(), value),
-            NativeType::I8 => ffi_parse_i8_arg(agent, gc.reborrow(), value),
-            NativeType::U16 => ffi_parse_u16_arg(agent, gc.reborrow(), value),
-            NativeType::I16 => ffi_parse_i16_arg(agent, gc.reborrow(), value),
-            NativeType::U32 => ffi_parse_u32_arg(agent, gc.reborrow(), value),
-            NativeType::I32 => ffi_parse_i32_arg(agent, gc.reborrow(), value),
-            NativeType::U64 => ffi_parse_u64_arg(agent, gc.reborrow(), value),
-            NativeType::I64 => ffi_parse_i64_arg(agent, gc.reborrow(), value),
-            NativeType::USize => ffi_parse_usize_arg(agent, gc.reborrow(), value),
-            NativeType::ISize => ffi_parse_isize_arg(agent, gc.reborrow(), value),
-            NativeType::F32 => ffi_parse_f32_arg(agent, gc.reborrow(), value),
-            NativeType::F64 => ffi_parse_f64_arg(agent, gc.reborrow(), value),
-            NativeType::Pointer => ffi_parse_pointer_arg(value, gc.reborrow()),
-            NativeType::Buffer => ffi_parse_buffer_arg(value),
-            NativeType::Struct(_) => {
-                // TODO Handle struct pointers properly
-                ffi_parse_pointer_arg(value, gc.reborrow())
-            }
-            NativeType::Function(_) => {
-                // TODO Handle function pointers properly
-                ffi_parse_pointer_arg(value, gc.reborrow())
-            }
-        }
-    }
-
-    /// Call a native function using libffi with proper argument marshalling
-    fn call_native_function(
-        fn_ptr: *const c_void,
-        args: &[NativeValue],
-        param_types: &[NativeType],
-        result_type: &NativeType,
-    ) -> Result<f64, String> {
-        let arg_types: Vec<middle::Type> = param_types.iter().map(|t| t.to_ffi_type()).collect();
-
-        let result_ffi_type = result_type.to_ffi_type();
-
-        let cif = middle::Cif::new(arg_types, result_ffi_type);
-
-        let mut ffi_args: Vec<middle::Arg> = Vec::new();
-        for (i, arg) in args.iter().enumerate() {
-            match &param_types[i] {
-                NativeType::Bool => ffi_args.push(middle::arg(unsafe { &arg.bool_value })),
-                NativeType::U8 => ffi_args.push(middle::arg(unsafe { &arg.u8_value })),
-                NativeType::I8 => ffi_args.push(middle::arg(unsafe { &arg.i8_value })),
-                NativeType::U16 => ffi_args.push(middle::arg(unsafe { &arg.u16_value })),
-                NativeType::I16 => ffi_args.push(middle::arg(unsafe { &arg.i16_value })),
-                NativeType::U32 => ffi_args.push(middle::arg(unsafe { &arg.u32_value })),
-                NativeType::I32 => ffi_args.push(middle::arg(unsafe { &arg.i32_value })),
-                NativeType::U64 => ffi_args.push(middle::arg(unsafe { &arg.u64_value })),
-                NativeType::I64 => ffi_args.push(middle::arg(unsafe { &arg.i64_value })),
-                NativeType::USize => ffi_args.push(middle::arg(unsafe { &arg.usize_value })),
-                NativeType::ISize => ffi_args.push(middle::arg(unsafe { &arg.isize_value })),
-                NativeType::F32 => ffi_args.push(middle::arg(unsafe { &arg.f32_value })),
-                NativeType::F64 => ffi_args.push(middle::arg(unsafe { &arg.f64_value })),
-                NativeType::Pointer
-                | NativeType::Buffer
-                | NativeType::Function(_)
-                | NativeType::Struct(_) => ffi_args.push(middle::arg(unsafe { &arg.pointer })),
-                NativeType::Void => {}
-            }
-        }
-
-        // Convert the function pointer to CodePtr
-        let code_ptr = middle::CodePtr(fn_ptr as *mut c_void);
-
-        // Call the function and handle result based on result type
-        let result_value = match result_type {
-            NativeType::Void => {
-                let _: () = unsafe { cif.call(code_ptr, &ffi_args) };
-                0.0
-            }
-            NativeType::Bool => {
-                let result: bool = unsafe { cif.call(code_ptr, &ffi_args) };
-                if result { 1.0 } else { 0.0 }
-            }
-            NativeType::U8 => {
-                let result: u8 = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as f64
-            }
-            NativeType::I8 => {
-                let result: i8 = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as f64
-            }
-            NativeType::U16 => {
-                let result: u16 = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as f64
-            }
-            NativeType::I16 => {
-                let result: i16 = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as f64
-            }
-            NativeType::U32 => {
-                let result: u32 = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as f64
-            }
-            NativeType::I32 => {
-                let result: i32 = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as f64
-            }
-            NativeType::U64 => {
-                let result: u64 = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as f64
-            }
-            NativeType::I64 => {
-                let result: i64 = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as f64
-            }
-            NativeType::USize => {
-                let result: usize = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as f64
-            }
-            NativeType::ISize => {
-                let result: isize = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as f64
-            }
-            NativeType::F32 => {
-                let result: f32 = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as f64
-            }
-            NativeType::F64 => unsafe { cif.call(code_ptr, &ffi_args) },
-            NativeType::Pointer
-            | NativeType::Buffer
-            | NativeType::Function(_)
-            | NativeType::Struct(_) => {
-                let result: *const c_void = unsafe { cif.call(code_ptr, &ffi_args) };
-                result as usize as f64
-            }
-        };
-
-        Ok(result_value)
-    }
-
-    /// Unmarshal a native result back to a JavaScript value
-    #[allow(dead_code)]
-    fn unmarshal_result<'gc>(
-        agent: &mut Agent,
-        result: f64,
-        gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        // TODO Implement proper result unmarshalling based on result type
-        Ok(Value::from_f64(agent, result, gc.nogc()).unbind())
-    }
-
-    fn with_library<T, F>(agent: &mut Agent, lib_id: u32, operation: F) -> Result<T, Value<'_>>
-    where
-        F: FnOnce(&mut DynamicLibrary) -> Result<T, String>,
-    {
-        let host_data = agent.get_host_data();
-        let host_data: &ExtensionHostData = host_data.downcast_ref().unwrap();
-
-        let mut storage = host_data.storage.borrow_mut();
-        let libraries = storage.get_mut::<LibraryMap>().ok_or(Value::Undefined)?;
-        let lib = libraries.get_mut(&lib_id).ok_or(Value::Undefined)?;
-
-        operation(lib).map_err(|_| Value::Undefined)
-    }
-
-    pub fn ffi_dlopen<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let filename = match args.get(0) {
-            Value::String(s) => s
-                .as_str(agent)
-                .expect("String is not valid UTF-8")
-                .to_string(),
-            Value::SmallString(s) => s.as_str().expect("String is not valid UTF-8").to_string(),
-            _ => {
-                return Err(agent
-                    .throw_exception_with_static_message(
-                        nova_vm::ecmascript::ExceptionType::TypeError,
-                        "Filename must be a string",
-                        gc.nogc(),
-                    )
-                    .unbind());
-            }
-        };
-
-        let symbols_obj = args.get(1);
-
-        let library = match unsafe { Library::new(&filename) } {
-            Ok(lib) => lib,
-            Err(_e) => {
-                return Err(agent
-                    .throw_exception_with_static_message(
-                        nova_vm::ecmascript::ExceptionType::Error,
-                        "Failed to load dynamic library",
-                        gc.nogc(),
-                    )
-                    .unbind());
-            }
-        };
-
-        let lib_id = LIBRARY_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let dynamic_lib = DynamicLibrary {
-            library: Arc::new(Mutex::new(library)),
-            id: lib_id,
-            symbols: HashMap::new(),
-        };
-
-        if let Value::Object(_obj) = symbols_obj {
-            // TODO Implement full symbol definition parsing
-            // This requires careful Nova VM GC scope management
-        }
-
-        let host_data = agent.get_host_data();
-        let host_data: &ExtensionHostData = host_data.downcast_ref().unwrap();
-
-        if host_data.storage.borrow().get::<LibraryMap>().is_none() {
-            host_data.storage.borrow_mut().insert(LibraryMap::new());
-        }
-        if host_data.storage.borrow().get::<CallbackMap>().is_none() {
-            host_data.storage.borrow_mut().insert(CallbackMap::new());
-        }
-
-        host_data
-            .storage
-            .borrow_mut()
-            .get_mut::<LibraryMap>()
-            .unwrap()
-            .insert(lib_id, dynamic_lib);
-
-        Ok(Value::from_f64(agent, lib_id as f64, gc.nogc()).unbind())
-    }
-
-    pub fn ffi_dlopen_get_symbol<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let lib_id = match args.get(0).to_number(agent, gc.reborrow()) {
-            Ok(num) => num.unbind().into_f64(agent) as u32,
-            Err(_) => {
-                return Err(agent
-                    .throw_exception_with_static_message(
-                        nova_vm::ecmascript::ExceptionType::TypeError,
-                        "Library ID must be a number",
-                        gc.nogc(),
-                    )
-                    .unbind());
-            }
-        };
-
-        let symbol_name = match args.get(1) {
-            Value::String(s) => s
-                .as_str(agent)
-                .expect("String is not valid UTF-8")
-                .to_string(),
-            Value::SmallString(s) => s.as_str().expect("String is not valid UTF-8").to_string(),
-            _ => {
-                return Err(agent
-                    .throw_exception_with_static_message(
-                        nova_vm::ecmascript::ExceptionType::TypeError,
-                        "Symbol name must be a string",
-                        gc.nogc(),
-                    )
-                    .unbind());
-            }
-        };
-
-        let definition = args.get(2);
-        // TODO Implement full symbol definition parsing
-        let types = (vec![NativeType::I32], NativeType::I32);
-        let parsed_def = match parse_foreign_function(agent, definition, types, gc.reborrow()) {
-            Ok(def) => def,
-            Err(_) => {
-                return Err(agent
-                    .throw_exception_with_static_message(
-                        nova_vm::ecmascript::ExceptionType::Error,
-                        "Failed to parse function definition",
-                        gc.nogc(),
-                    )
-                    .unbind());
-            }
-        };
-
-        match Self::with_library(agent, lib_id, |lib| {
-            let symbol_bytes = format!("{symbol_name}\0").into_bytes();
-            let lib_lock = lib.library.lock().unwrap();
-            match unsafe { lib_lock.get::<*const c_void>(&symbol_bytes) } {
-                Ok(symbol) => {
-                    let symbol_ptr = *symbol;
-                    let ffi_symbol = FfiSymbol {
-                        name: symbol_name.clone(),
-                        definition: ForeignFunction {
-                            name: Some(symbol_name.clone()),
-                            parameters: parsed_def.parameters,
-                            result: parsed_def.result,
-                            nonblocking: parsed_def.nonblocking,
-                            optional: parsed_def.optional,
-                        },
-                        pointer: symbol_ptr,
-                    };
-                    lib.symbols.insert(symbol_name, ffi_symbol);
-                    Ok(symbol_ptr as usize)
-                }
-                Err(e) => Err(format!("{e}")),
-            }
-        }) {
-            Ok(pointer) => Ok(Value::from_f64(agent, pointer as f64, gc.nogc()).unbind()),
-            Err(_) => Err(agent
-                .throw_exception_with_static_message(
-                    nova_vm::ecmascript::ExceptionType::Error,
-                    "Failed to get symbol",
-                    gc.nogc(),
-                )
-                .unbind()),
-        }
-    }
-
-    pub fn ffi_call_symbol<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let lib_id = match args.get(0).to_number(agent, gc.reborrow()) {
-            Ok(num) => num.unbind().into_f64(agent) as u32,
-            Err(_) => {
-                return Err(agent
-                    .throw_exception_with_static_message(
-                        nova_vm::ecmascript::ExceptionType::TypeError,
-                        "Library ID must be a number",
-                        gc.nogc(),
-                    )
-                    .unbind());
-            }
-        };
-
-        let symbol_name = match args.get(1) {
-            Value::String(s) => s
-                .as_str(agent)
-                .expect("String is not valid UTF-8")
-                .to_string(),
-            Value::SmallString(s) => s.as_str().expect("String is not valid UTF-8").to_string(),
-            _ => {
-                return Err(agent
-                    .throw_exception_with_static_message(
-                        nova_vm::ecmascript::ExceptionType::TypeError,
-                        "Symbol name must be a string",
-                        gc.nogc(),
-                    )
-                    .unbind());
-            }
-        };
-
-        // Parse parameters from args.get(2) array
-        let params_array = args.get(2);
-
-        // Get the library data we need without holding the borrow
-        let (fn_ptr, param_types, result_type) = {
-            let host_data = agent.get_host_data();
-            let host_data: &ExtensionHostData = host_data.downcast_ref().unwrap();
-
-            let mut storage = host_data.storage.borrow_mut();
-            let libraries = match storage.get_mut::<LibraryMap>() {
-                Some(libs) => libs,
-                None => {
-                    drop(storage); // Release borrow before using agent
-                    return Err(agent
-                        .throw_exception_with_static_message(
-                            nova_vm::ecmascript::ExceptionType::Error,
-                            "No libraries available",
-                            gc.nogc(),
-                        )
-                        .unbind());
-                }
-            };
-
-            let lib = match libraries.get_mut(&lib_id) {
-                Some(library) => library,
-                None => {
-                    drop(storage); // Release borrow before using agent
-                    return Err(agent
-                        .throw_exception_with_static_message(
-                            nova_vm::ecmascript::ExceptionType::Error,
-                            "Library not found",
-                            gc.nogc(),
-                        )
-                        .unbind());
-                }
-            };
-
-            // Find the symbol in our symbol map
-            let symbol = match lib.symbols.get(&symbol_name) {
-                Some(sym) => sym,
-                None => {
-                    drop(storage); // Release borrow before using agent
-                    return Err(agent
-                        .throw_exception_with_static_message(
-                            nova_vm::ecmascript::ExceptionType::Error,
-                            "Symbol not found",
-                            gc.nogc(),
-                        )
-                        .unbind());
-                }
-            };
-
-            // Copy the data we need
-            (
-                symbol.pointer,
-                symbol.definition.parameters.clone(),
-                symbol.definition.result.clone(),
-            )
-        };
-        // TODO implement better arg marshalling
-        let mut native_args = Vec::new();
-
-        match params_array {
-            Value::Object(_params_obj) => {
-                for param_type in &param_types {
-                    let default_arg = match param_type {
-                        NativeType::Bool => NativeValue { bool_value: false },
-                        NativeType::U8 => NativeValue { u8_value: 0 },
-                        NativeType::I8 => NativeValue { i8_value: 0 },
-                        NativeType::U16 => NativeValue { u16_value: 0 },
-                        NativeType::I16 => NativeValue { i16_value: 0 },
-                        NativeType::U32 => NativeValue { u32_value: 0 },
-                        NativeType::I32 => NativeValue { i32_value: 0 },
-                        NativeType::U64 => NativeValue { u64_value: 0 },
-                        NativeType::I64 => NativeValue { i64_value: 0 },
-                        NativeType::USize => NativeValue { usize_value: 0 },
-                        NativeType::ISize => NativeValue { isize_value: 0 },
-                        NativeType::F32 => NativeValue { f32_value: 0.0 },
-                        NativeType::F64 => NativeValue { f64_value: 0.0 },
-                        NativeType::Pointer
-                        | NativeType::Buffer
-                        | NativeType::Function(_)
-                        | NativeType::Struct(_) => NativeValue {
-                            pointer: ptr::null_mut(),
-                        },
-                        NativeType::Void => NativeValue { void_value: () },
-                    };
-                    native_args.push(default_arg);
-                }
-
-                // TODO Implement full argument parsing in a future iteration
-                // The complex borrowing rules make it challenging to safely access
-                // object properties while maintaining all the required lifetime constraints
-            }
-            _ => {
-                for param_type in &param_types {
-                    let default_arg = match param_type {
-                        NativeType::Bool => NativeValue { bool_value: false },
-                        NativeType::U8 => NativeValue { u8_value: 0 },
-                        NativeType::I8 => NativeValue { i8_value: 0 },
-                        NativeType::U16 => NativeValue { u16_value: 0 },
-                        NativeType::I16 => NativeValue { i16_value: 0 },
-                        NativeType::U32 => NativeValue { u32_value: 0 },
-                        NativeType::I32 => NativeValue { i32_value: 0 },
-                        NativeType::U64 => NativeValue { u64_value: 0 },
-                        NativeType::I64 => NativeValue { i64_value: 0 },
-                        NativeType::USize => NativeValue { usize_value: 0 },
-                        NativeType::ISize => NativeValue { isize_value: 0 },
-                        NativeType::F32 => NativeValue { f32_value: 0.0 },
-                        NativeType::F64 => NativeValue { f64_value: 0.0 },
-                        NativeType::Pointer
-                        | NativeType::Buffer
-                        | NativeType::Function(_)
-                        | NativeType::Struct(_) => NativeValue {
-                            pointer: ptr::null_mut(),
-                        },
-                        NativeType::Void => continue, // Skip void parameters
-                    };
-                    native_args.push(default_arg);
-                }
-            }
-        }
-
-        match Self::call_native_function(fn_ptr, &native_args, &param_types, &result_type) {
-            Ok(result) => Ok(Value::from_f64(agent, result, gc.nogc()).unbind()),
-            Err(_) => Err(agent
-                .throw_exception_with_static_message(
-                    nova_vm::ecmascript::ExceptionType::Error,
-                    "Failed to call symbol",
-                    gc.nogc(),
-                )
-                .unbind()),
-        }
-    }
-
-    pub fn ffi_dlclose<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let lib_id = match args.get(0).to_number(agent, gc.reborrow()) {
-            Ok(num) => num.unbind().into_f64(agent) as u32,
-            Err(_) => {
-                return Err(agent
-                    .throw_exception_with_static_message(
-                        nova_vm::ecmascript::ExceptionType::TypeError,
-                        "Library ID must be a number",
-                        gc.nogc(),
-                    )
-                    .unbind());
-            }
-        };
-
-        let host_data = agent.get_host_data();
-        let host_data: &ExtensionHostData = host_data.downcast_ref().unwrap();
-        host_data
-            .storage
-            .borrow_mut()
-            .get_mut::<LibraryMap>()
-            .unwrap()
-            .remove(&lib_id);
-
-        Ok(Value::Undefined.unbind())
-    }
-
-    pub fn ffi_create_callback<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        _gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        // TODO Parse callback definition and JS function
-        let _definition = args.get(0);
-        let _js_function = args.get(1);
-
-        let callback_id = CALLBACK_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-
-        // Create a placeholder callback
-        let callback = FfiCallback {
-            id: callback_id,
-            definition: CallbackDefinition {
-                parameters: vec![],
-                result: Box::new(NativeType::Void),
-            },
-            pointer: 0x87654321 as *const c_void,
-        };
-
-        let host_data = agent.get_host_data();
-        let host_data: &ExtensionHostData = host_data.downcast_ref().unwrap();
-        host_data
-            .storage
-            .borrow_mut()
-            .get_mut::<CallbackMap>()
-            .unwrap()
-            .insert(callback_id, callback);
-
-        Ok(Value::from_f64(agent, callback_id as f64, _gc.nogc()).unbind())
-    }
-
-    pub fn ffi_get_callback_pointer<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let _callback_id = match args.get(0).to_number(agent, gc.reborrow()) {
-            Ok(num) => num.unbind().into_f64(agent) as u32,
-            Err(_) => {
-                // Return a default pointer value instead of throwing an error
-                let pointer_bigint = BigInt::from_i64(agent, 0x87654321).unbind();
-                return Ok(pointer_bigint.into());
-            }
-        };
-
-        // Temporarily return a hardcoded pointer value (0x87654321)
-        // TODO Implement proper callback pointer retrieval
-        let pointer_bigint = BigInt::from_i64(agent, 0x87654321).unbind();
-        Ok(pointer_bigint.into())
-    }
-
-    pub fn ffi_callback_close<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let callback_id = match args.get(0).to_number(agent, gc.reborrow()) {
-            Ok(num) => num.unbind().into_f64(agent) as u32,
-            Err(_) => {
-                return Err(agent
-                    .throw_exception_with_static_message(
-                        nova_vm::ecmascript::ExceptionType::TypeError,
-                        "Callback ID must be a number",
-                        gc.nogc(),
-                    )
-                    .unbind());
-            }
-        };
-
-        let host_data = agent.get_host_data();
-        let host_data: &ExtensionHostData = host_data.downcast_ref().unwrap();
-        host_data
-            .storage
-            .borrow_mut()
-            .get_mut::<CallbackMap>()
-            .unwrap()
-            .remove(&callback_id);
-
-        Ok(Value::Undefined.unbind())
-    }
-
-    pub fn ffi_pointer_create<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let pointer_value = match args.get(0).to_number(agent, gc.reborrow()) {
-            Ok(num) => num.unbind().into_f64(agent) as u64,
-            Err(_) => {
-                return Err(agent
-                    .throw_exception_with_static_message(
-                        nova_vm::ecmascript::ExceptionType::TypeError,
-                        "Pointer value must be a number",
-                        gc.nogc(),
-                    )
-                    .unbind());
-            }
-        };
-
-        // Return the pointer as a BigInt
-        let bigint = BigInt::from_u64(agent, pointer_value).unbind();
-        Ok(bigint.into())
-    }
-
-    pub fn ffi_pointer_equals<'gc>(
-        _agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        _gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let ptr1 = args.get(0);
-        let ptr2 = args.get(1);
-
-        // TODO Implement proper pointer comparison.
-        let equals = match (ptr1, ptr2) {
-            (Value::BigInt(_), Value::BigInt(_)) => {
-                // For now, assume different BigInts are different pointers
-                // A proper implementation would compare the actual values
-                false
-            }
-            (Value::Null, Value::Null) => true,
-            _ => false,
-        };
-
-        Ok(Value::Boolean(equals).unbind())
-    }
-
-    pub fn ffi_pointer_offset<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let ptr = args.get(0);
-        let offset = match args.get(1).to_number(agent, gc.reborrow()) {
-            Ok(num) => num.unbind().into_f64(agent) as i64,
-            Err(_) => 0,
-        };
-
-        // Add offset to pointer
-        match ptr {
-            Value::BigInt(bi) => {
-                // For now, return the original pointer since we can't easily do BigInt arithmetic
-                // TODO Implement proper pointer arithmetic
-                Ok(bi.unbind().into())
-            }
-            Value::Null => {
-                // Null pointer + offset = offset
-                let result_bigint = BigInt::from_i64(agent, offset).unbind();
-                Ok(result_bigint.into())
-            }
-            _ => {
-                // Convert to bigint and add offset
-                let base_value = 0i64; // Default to 0 for non-pointer values
-                let result_value = base_value + offset;
-                let result_bigint = BigInt::from_i64(agent, result_value).unbind();
-                Ok(result_bigint.into())
-            }
-        }
-    }
-
-    pub fn ffi_pointer_value<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let ptr = args.get(0);
-
-        // If it's already a BigInt, return it directly
-        if let Value::BigInt(_) = ptr {
-            return Ok(ptr.unbind());
-        }
-
-        // If it's not a BigInt, it might be a number, convert it
-        if let Ok(num) = ptr.to_number(agent, gc.reborrow()) {
-            let value = num.unbind().into_f64(agent) as i64;
-            return Ok(BigInt::from_i64(agent, value).unbind().into());
-        }
-
-        // Fallback to 0
-        Ok(BigInt::from_i64(agent, 0).unbind().into())
-    }
-
-    pub fn ffi_pointer_of<'gc>(
-        _agent: &mut Agent,
-        _this: Value,
-        _args: ArgumentsList,
-        _gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        // TODO Get pointer of ArrayBuffer/TypedArray
-        let _buffer = _args.get(0);
-
-        // For now, return null
-        Ok(Value::Null.unbind())
-    }
-
-    pub fn ffi_read_memory<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let _ptr = args.get(0);
-        let _offset = match args.get(1).to_number(agent, gc.reborrow()) {
-            Ok(num) => num.unbind().into_f64(agent) as usize,
-            Err(_) => 0,
-        };
-        let size = match args.get(2).to_number(agent, gc.reborrow()) {
-            Ok(num) => num.unbind().into_f64(agent) as usize,
-            Err(_) => 0,
-        };
-        // TODO Implement safe memory reading with proper bounds checking
-        let _buffer = vec![0u8; size];
-
-        // TODO Validate pointers and permissions before reading native memory.
-
-        // TODO create ArrayBuffer
-        Ok(Value::from_f64(agent, size as f64, gc.nogc()).unbind())
-    }
-
-    pub fn ffi_write_memory<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let _ptr = args.get(0);
-        let _offset = match args.get(1).to_number(agent, gc.reborrow()) {
-            Ok(num) => num.unbind().into_f64(agent) as usize,
-            Err(_) => 0,
-        };
-        let _data = args.get(2);
-        // TODO Validate pointers and permissions before writing native memory.
-
-        Ok(Value::Undefined.unbind())
+        ffi_module::new_extension()
     }
 }

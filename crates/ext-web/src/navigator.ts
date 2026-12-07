@@ -318,6 +318,18 @@ class AndromedaNavigator {
 // Attach the navigator object to globalThis
 (globalThis as unknown as { navigator: AndromedaNavigator; }).navigator =
   new AndromedaNavigator();
+if ("__andromeda_locks__" in globalThis) {
+  const owner = globalThis.navigator;
+  const locks = (globalThis as unknown as { __andromeda_locks__: unknown }).__andromeda_locks__;
+  Object.defineProperty(AndromedaNavigator.prototype, "locks", {
+    get() {
+      if (this !== owner) throw new TypeError("Illegal Navigator receiver");
+      return locks;
+    },
+    enumerable: true,
+    configurable: true,
+  });
+}
 
 // For compatibility, also provide clientInformation alias
 (globalThis as unknown as { clientInformation: AndromedaNavigator; })

@@ -85,9 +85,25 @@ pub fn run_repl_with_config(
         create_global_this_value,
         Some(
             |agent: &mut Agent, global: Object<'_>, mut gc: GcScope<'_, '_>| {
-                installation = extensions.install(agent, global, gc.reborrow());
-                if installation.is_ok() && effective_expose_internals {
-                    install_internals(agent, global, gc);
+                match extensions.install_with(
+                    agent,
+                    global,
+                    gc.reborrow(),
+                    |agent, specifier, module, gc| {
+                        host_hooks.remember_module(
+                            agent,
+                            specifier.to_owned(),
+                            nova_vm::ecmascript::AbstractModule::from(module),
+                            gc,
+                        );
+                    },
+                ) {
+                    Ok(_) => {
+                        if effective_expose_internals {
+                            install_internals(agent, global, gc);
+                        }
+                    }
+                    Err(error) => installation = Err(error),
                 }
             },
         ),
@@ -295,9 +311,11 @@ fn install_internals(agent: &mut Agent, global: Object, mut gc: GcScope) {
                 create_global_this_value,
                 Some(
                     |agent: &mut Agent, global: Object<'_>, mut gc: GcScope<'_, '_>| {
-                        installation = extensions.install(agent, global, gc.reborrow());
-                        if installation.is_ok() {
-                            install_internals(agent, global, gc);
+                        match extensions.install(agent, global, gc.reborrow()) {
+                            Ok(_) => {
+                                install_internals(agent, global, gc);
+                            }
+                            Err(error) => installation = Err(error),
                         }
                     },
                 ),

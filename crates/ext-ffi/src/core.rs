@@ -1,9 +1,9 @@
-use crate::error::FfiError;
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 use libffi::middle;
-use libloading::{Library as LibloadingLibrary, Symbol};
-use std::collections::HashMap;
 use std::os::raw::c_void;
-use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -29,7 +29,6 @@ pub enum NativeType {
 }
 
 impl NativeType {
-    #[allow(dead_code)]
     pub fn from_string(s: &str) -> Option<Self> {
         match s {
             "void" => Some(NativeType::Void),
@@ -76,10 +75,7 @@ impl NativeType {
     }
 }
 
-pub type LibraryMap = HashMap<u32, DynamicLibrary>;
-pub type CallbackMap = HashMap<u32, FfiCallback>;
-
-/// Intermediate format for easy translation from NativeType + Nova VM value
+/// Intermediate format for translating between NativeType and Nova VM values.
 #[repr(C)]
 pub union NativeValue {
     pub void_value: (),
@@ -99,22 +95,6 @@ pub union NativeValue {
     pub pointer: *mut c_void,
 }
 
-#[derive(Debug)]
-#[allow(dead_code)]
-pub struct DynamicLibrary {
-    pub library: Arc<Mutex<Library>>,
-    pub id: u32,
-    pub symbols: HashMap<String, FfiSymbol>,
-}
-
-#[derive(Debug)]
-#[allow(dead_code)]
-pub struct FfiCallback {
-    pub id: u32,
-    pub definition: CallbackDefinition,
-    pub pointer: *const c_void,
-}
-
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct CallbackDefinition {
@@ -128,20 +108,6 @@ pub struct StructDefinition {
     pub fields: Vec<NativeType>,
 }
 
-#[derive(Debug)]
-#[allow(dead_code)]
-pub struct FfiSymbol {
-    pub name: String,
-    pub definition: ForeignFunction,
-    pub pointer: *const c_void,
-}
-
-#[allow(clippy::non_send_fields_in_send_ty)]
-// SAFETY unsafe trait must have unsafe implementation
-unsafe impl Send for FfiSymbol {}
-// SAFETY unsafe trait must have unsafe implementation
-unsafe impl Sync for FfiSymbol {}
-
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct ForeignFunction {
@@ -150,44 +116,4 @@ pub struct ForeignFunction {
     pub result: NativeType,
     pub nonblocking: bool,
     pub optional: bool,
-}
-
-#[derive(Debug)]
-#[allow(dead_code)]
-pub struct Library {
-    pub inner: LibloadingLibrary,
-}
-
-impl Library {
-    /// Create a new library wrapper by loading a dynamic library from the given path.
-    ///
-    /// # Safety
-    ///
-    /// Loading a dynamic library can execute arbitrary code during library initialization.
-    /// The caller must ensure that the library at the given path is trusted and that
-    /// loading it will not cause undefined behavior or security vulnerabilities.
-    pub unsafe fn new<P: AsRef<std::path::Path>>(path: P) -> Result<Self, FfiError> {
-        unsafe {
-            LibloadingLibrary::new(path.as_ref())
-                .map(|inner| Library { inner })
-                .map_err(|e| FfiError::LibraryLoad(format!("{e}")))
-        }
-    }
-
-    /// Get a symbol from the loaded library.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure that
-    /// - The symbol name is valid and null-terminated
-    /// - The symbol exists in the library and has the expected type T
-    /// - The returned symbol will only be used in a way that's compatible with its actual type
-    /// - The library remains loaded for the lifetime of the returned symbol
-    pub unsafe fn get<T>(&self, symbol: &[u8]) -> Result<Symbol<'_, T>, FfiError> {
-        unsafe {
-            self.inner
-                .get(symbol)
-                .map_err(|e| FfiError::SymbolNotFound(format!("{e}")))
-        }
-    }
 }

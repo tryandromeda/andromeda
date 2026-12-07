@@ -51,10 +51,10 @@ async function consumeFormData(
     throw new TypeError("Missing Content-Type for FormData");
   }
 
-  const contentTypeLower = contentType.toLowerCase();
+  const contentTypeLower = contentType.split(";", 1)[0].trim().toLowerCase();
 
   // Parse multipart/form-data
-  if (contentTypeLower.includes("multipart/form-data")) {
+  if (contentTypeLower === "multipart/form-data") {
     const boundary = extractBoundary(contentType);
     if (!boundary) {
       throw new TypeError("Missing boundary in multipart/form-data");
@@ -63,7 +63,7 @@ async function consumeFormData(
   }
 
   // Parse application/x-www-form-urlencoded
-  if (contentTypeLower.includes("application/x-www-form-urlencoded")) {
+  if (contentTypeLower === "application/x-www-form-urlencoded") {
     return parseUrlEncodedFormData(bytes);
   }
 
@@ -110,7 +110,7 @@ function parseMultipartFormData(
   boundary: string,
 ): FormData {
   const formData = new FormData();
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
   // Convert boundary to bytes
   const boundaryBytes = new TextEncoder().encode("--" + boundary);
@@ -210,16 +210,16 @@ function parsePart(
   }
 
   const name = extractDispositionParam(disposition, "name");
-  if (!name) {
+  if (name === null) {
     return;
   }
 
   const filename = extractDispositionParam(disposition, "filename");
 
-  if (filename) {
+  if (filename !== null) {
     // File field
     const contentType = headers.get("content-type") ||
-      "application/octet-stream";
+      "text/plain";
     const blob = new Blob([trimmedBody], { type: contentType });
     const file = new File([blob], filename, { type: contentType });
     formData.append(name, file);
@@ -235,8 +235,8 @@ function parsePart(
  */
 function parseUrlEncodedFormData(bytes: Uint8Array): FormData {
   const formData = new FormData();
-  const text = new TextDecoder().decode(bytes);
-  const params = new URLSearchParams(text);
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+  const params = new URLSearchParams(`?${text}`);
 
   for (const [name, value] of params.entries()) {
     formData.append(name, value);
@@ -292,12 +292,20 @@ function extractDispositionParam(
   disposition: string,
   param: string,
 ): string | null {
-  const regex = new RegExp(`${param}=(?:"([^"]+)"|([^;\\s]+))`);
-  const match = regex.exec(disposition);
-  if (!match) {
-    return null;
+  const parameters = /;\s*([^;=\s]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]*))/g;
+  parameters.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = parameters.exec(disposition)) !== null) {
+    if (match[1].toLowerCase() !== param) continue;
+    const value = match[2] !== undefined
+      ? match[2].replace(/\\(.)/g, "$1")
+      : match[3];
+    return value.replace(/%0D|%0A|%22/gi, encoded => {
+      const upper = encoded.toUpperCase();
+      return upper === "%0D" ? "\r" : upper === "%0A" ? "\n" : '"';
+    });
   }
-  return match[1] || match[2];
+  return null;
 }
 
 // Export to globalThis for use in other files

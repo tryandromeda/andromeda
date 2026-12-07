@@ -4,6 +4,22 @@
 // deno-lint-ignore-file no-explicit-any prefer-const no-unused-vars
 
 import type { Conn } from "andromeda:sockets";
+const Request = globalThis.Request;
+const Response = globalThis.Response;
+const Headers = globalThis.Headers;
+const URL = globalThis.URL;
+const fetchApply = Reflect.apply;
+const fetchRequestGetters: Record<string, ((this: Request) => unknown) | undefined> = Object.create(null);
+for (const field of ["url", "method", "headers", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "body", "signal", "destination"]) {
+  fetchRequestGetters[field] = Object.getOwnPropertyDescriptor(Request.prototype, field)?.get;
+}
+function requestField(request: Request, field: string): any {
+  const getter = fetchRequestGetters[field];
+  return getter ? fetchApply(getter, request, []) : undefined;
+}
+const fetchHeadersList = (Headers as any).getHeadersList;
+const fetchBodySymbol = (globalThis as any).BODY_SYMBOL;
+const fetchUploadSymbol = (globalThis as any).STREAMING_UPLOAD_SYMBOL;
 
 // CORS and response filtering helpers (loaded from cors.ts and response_filter.ts)
 const corsCheck = (globalThis as any).corsCheck;
@@ -18,9 +34,8 @@ function getHeadersAsList(headers: any): [string, string][] {
   const headersList: [string, string][] = [];
 
   if (headers instanceof Headers) {
-    for (const [name, value] of headers.entries()) {
-      headersList.push([name, value]);
-    }
+    const list = fetchHeadersList(headers);
+    for (let i = 0; i < list.length; i++) headersList.push([list[i][0], list[i][1]]);
   } else if (Array.isArray(headers)) {
     headersList.push(...headers);
   } else if (headers && typeof headers === "object") {
@@ -502,11 +517,11 @@ const andromedaFetch = (input: RequestInfo, init = undefined) => {
     requestObject = new Request(input, init);
 
     let urlString: string;
-    if (typeof requestObject.url === "string") {
-      urlString = requestObject.url;
-    } else if (requestObject.url && typeof requestObject.url === "object") {
-      urlString = requestObject.url.serialized || requestObject.url.href ||
-        String(requestObject.url);
+    if (typeof requestField(requestObject, "url") === "string") {
+      urlString = requestField(requestObject, "url");
+    } else if (requestField(requestObject, "url") && typeof requestField(requestObject, "url") === "object") {
+      urlString = requestField(requestObject, "url").serialized || requestField(requestObject, "url").href ||
+        String(requestField(requestObject, "url"));
     } else {
       throw new TypeError("Invalid URL");
     }
@@ -514,7 +529,7 @@ const andromedaFetch = (input: RequestInfo, init = undefined) => {
     const url = new URL(urlString);
 
     // Extract headers from the Headers object
-    const headersList = getHeadersAsList(requestObject.headers);
+    const headersList = getHeadersAsList(requestField(requestObject, "headers"));
 
     // Safely access properties
     let mode,
@@ -528,30 +543,30 @@ const andromedaFetch = (input: RequestInfo, init = undefined) => {
       body,
       signal,
       destination;
-    mode = requestObject.mode || "cors";
-    credentials = requestObject.credentials || "same-origin";
-    cache = requestObject.cache || "default";
-    redirect = requestObject.redirect || "follow";
-    referrer = requestObject.referrer || "about:client";
-    referrerPolicy = requestObject.referrerPolicy || "";
-    integrity = requestObject.integrity || "";
-    keepalive = requestObject.keepalive || false;
-    body = requestObject.body || null;
-    signal = requestObject.signal || null;
-    destination = requestObject.destination || "";
+    mode = requestField(requestObject, "mode") || "cors";
+    credentials = requestField(requestObject, "credentials") || "same-origin";
+    cache = requestField(requestObject, "cache") || "default";
+    redirect = requestField(requestObject, "redirect") || "follow";
+    referrer = requestField(requestObject, "referrer") || "about:client";
+    referrerPolicy = requestField(requestObject, "referrerPolicy") || "";
+    integrity = requestField(requestObject, "integrity") || "";
+    keepalive = requestField(requestObject, "keepalive") || false;
+    body = requestField(requestObject, "body") || null;
+    signal = requestField(requestObject, "signal") || null;
+    destination = requestField(requestObject, "destination") || "";
     // Keep the InnerBody so the transport can read the request body as bytes
     const bodyInner =
-      (requestObject as any)[(globalThis as any).BODY_SYMBOL] || null;
+      (requestObject as any)[fetchBodySymbol] || null;
     // A raw ReadableStream body (duplex: "half") is sent as chunked frames
     const streamingUpload =
-      (requestObject as any)[(globalThis as any).STREAMING_UPLOAD_SYMBOL] ===
+      (requestObject as any)[fetchUploadSymbol] ===
         true;
 
     request = {
       url: urlString,
-      method: requestObject.method || "GET",
+      method: requestField(requestObject, "method") || "GET",
       headersList: headersList,
-      headers: requestObject.headers,
+      headers: requestField(requestObject, "headers"),
       mode: mode,
       credentials: credentials,
       cache: cache,
@@ -3501,3 +3516,33 @@ const httpNetworkOrCacheFetch = async (
 
   return response;
 };
+
+const cacheFetchApply = Reflect.apply;
+const CacheAbortController = AbortController;
+const cacheControllerSignal = Object.getOwnPropertyDescriptor(CacheAbortController.prototype, "signal")!.get!;
+const cacheControllerAbort = CacheAbortController.prototype.abort;
+const cacheRequestSignal = Object.getOwnPropertyDescriptor(Request.prototype, "signal")!.get!;
+const cacheSignalAborted = __andromeda__.internal_abort_signal_aborted;
+const cacheSignalReason = __andromeda__.internal_abort_signal_reason;
+const cacheSignalAdd = __andromeda__.internal_abort_signal_add;
+const cacheSignalRemove = __andromeda__.internal_abort_signal_remove;
+(globalThis as any).__andromeda__?.internal_cache_register?.("fetch", (action: string, request: any, batch: any) => {
+  if (action === "controller") return new CacheAbortController();
+  if (action === "abort") return cacheFetchApply(cacheControllerAbort, request, []);
+  const controller = new CacheAbortController();
+  const sources = [cacheFetchApply(cacheRequestSignal, request, []), cacheFetchApply(cacheControllerSignal, batch, [])];
+  const algorithms: (() => void)[] = [];
+  for (let i = 0; i < sources.length; i++) {
+    const source = sources[i];
+    const abort = () => cacheFetchApply(cacheControllerAbort, controller, [cacheSignalReason(source)]);
+    if (cacheSignalAborted(source)) { abort(); break; }
+    cacheSignalAdd(source, abort);
+    algorithms[i] = abort;
+  }
+  const cleanup = () => {
+    for (let i = 0; i < algorithms.length; i++) if (algorithms[i]) cacheSignalRemove(sources[i], algorithms[i]);
+  };
+  try {
+    return { promise: andromedaFetch(request, { signal: cacheFetchApply(cacheControllerSignal, controller, []) }), cleanup };
+  } catch (error) { cleanup(); throw error; }
+});

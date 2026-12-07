@@ -10,10 +10,12 @@ hotpath = ["hotpath/hotpath"]
 
 [dependencies]
 andromeda-core.workspace = true
+andromeda-native.workspace = true
 nova_vm = { workspace = true, features = ["typescript"] }
 hotpath.workspace = true
 regress.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 url.workspace = true
 urlpattern.workspace = true
+andromeda-ext-file.workspace = true
+getrandom.workspace = true
+ada-url = { git = "https://github.com/ada-url/rust", rev = "97e5c71d28ff727200d399213bf32b759eedf50b" }

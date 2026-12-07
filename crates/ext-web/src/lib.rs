@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 mod buffers;
+mod blob_clone;
 
 use andromeda_core::{Extension, ExtensionOp};
 use nova_vm::{
@@ -28,6 +29,9 @@ impl WebExt {
             id: "andromeda:web",
             dependencies: &[],
             ops: vec![
+                ExtensionOp::new("internal_blob_snapshot", blob_clone::snapshot, 1, false),
+                ExtensionOp::new("internal_blob_restore", blob_clone::restore, 1, false),
+                ExtensionOp::new("internal_is_native_object", blob_clone::is_native_object, 1, false),
                 ExtensionOp::new(
                     "internal_transfer_array_buffer",
                     buffers::transfer_buffer,

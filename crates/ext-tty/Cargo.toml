@@ -7,8 +7,9 @@ repository.workspace = true
 
 [dependencies]
 andromeda-core.workspace = true
+andromeda-native.workspace = true
 nova_vm = { workspace = true, features = ["typescript"] }
-andromeda-extension-io.workspace = true
+andromeda-ext-io.workspace = true
 tokio.workspace = true
 
 [target.'cfg(unix)'.dependencies]

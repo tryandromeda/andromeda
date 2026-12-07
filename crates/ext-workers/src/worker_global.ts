@@ -4,7 +4,12 @@
 
 // deno-lint-ignore-file no-explicit-any
 
-const selfEventTarget = new EventTarget();
+__andromeda__.internal_initialize_event_target(globalThis);
+const selfEventTarget = {
+  addEventListener: EventTarget.prototype.addEventListener.bind(globalThis),
+  removeEventListener: EventTarget.prototype.removeEventListener.bind(globalThis),
+  dispatchEvent: EventTarget.prototype.dispatchEvent.bind(globalThis),
+};
 const parentStreamTransport = {
   prefix: "parent",
   send(json: string, shared: any[]): void {

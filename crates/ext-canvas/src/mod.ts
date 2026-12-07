@@ -581,24 +581,10 @@ class OffscreenCanvas {
   getContext(type: string): CanvasRenderingContext2D | null {
     if (this.#state.disposed) throw invalidCanvasState();
     if (type === "2d") {
-      const context = new CanvasRenderingContext2D(this.#rid);
-      const state = this.#state;
-      return new Proxy(context, {
-        get(target, property) {
-          if (state.disposed) throw invalidCanvasState();
-          const value = Reflect.get(target, property, target);
-          return typeof value === "function" ?
-            (...args: unknown[]) => {
-              if (state.disposed) throw invalidCanvasState();
-              return value.apply(target, args);
-            } :
-            value;
-        },
-        set(target, property, value) {
-          if (state.disposed) throw invalidCanvasState();
-          return Reflect.set(target, property, value, target);
-        },
-      });
+      return __andromeda__.internal_canvas_create_context(
+        this.#rid,
+        CanvasRenderingContext2D.prototype,
+      ) as CanvasRenderingContext2D;
     }
     return null;
   }
@@ -692,29 +678,29 @@ type CanvasDirection = "ltr" | "rtl" | "inherit";
 type ImageSmoothingQuality = "low" | "medium" | "high";
 
 class CanvasRenderingContext2D {
-  #rid: number;
-  #lineDashOffset: number = 0;
-  #imageSmoothingEnabled: boolean = true;
-  #imageSmoothingQuality: ImageSmoothingQuality = "low";
-  #filter: string = "none";
+  _rid: number;
+  _lineDashOffset: number = 0;
+  _imageSmoothingEnabled: boolean = true;
+  _imageSmoothingQuality: ImageSmoothingQuality = "low";
+  _filter: string = "none";
   // Keep JS instances because native resource IDs cannot preserve object identity or distinguish style types.
-  #fillStyleInstances: Map<number, CanvasGradient | CanvasPattern> = new Map();
-  #strokeStyleInstances: Map<number, CanvasGradient | CanvasPattern> =
+  _fillStyleInstances: Map<number, CanvasGradient | CanvasPattern> = new Map();
+  _strokeStyleInstances: Map<number, CanvasGradient | CanvasPattern> =
     new Map();
 
   constructor(rid: number) {
-    this.#rid = rid;
+    this._rid = rid;
   } /**
    * Gets or sets the global alpha value (transparency) for drawing operations.
    * Value is in range [0.0, 1.0].
    */
 
   get globalAlpha(): number {
-    return __andromeda__.internal_canvas_get_global_alpha(this.#rid);
+    return __andromeda__.internal_canvas_get_global_alpha(this._rid);
   }
 
   set globalAlpha(value: number) {
-    __andromeda__.internal_canvas_set_global_alpha(this.#rid, value);
+    __andromeda__.internal_canvas_set_global_alpha(this._rid, value);
   }
 
   /**
@@ -722,13 +708,13 @@ class CanvasRenderingContext2D {
    */
   get globalCompositeOperation(): string {
     return __andromeda__.internal_canvas_get_global_composite_operation(
-      this.#rid,
+      this._rid,
     );
   }
 
   set globalCompositeOperation(value: string) {
     __andromeda__.internal_canvas_set_global_composite_operation(
-      this.#rid,
+      this._rid,
       value,
     );
   }
@@ -739,9 +725,9 @@ class CanvasRenderingContext2D {
    * or CanvasGradient/CanvasPattern objects.
    */
   get fillStyle(): string | CanvasGradient | CanvasPattern {
-    const fillStyle = __andromeda__.internal_canvas_get_fill_style(this.#rid);
+    const fillStyle = __andromeda__.internal_canvas_get_fill_style(this._rid);
     if (typeof fillStyle === "number") {
-      const cached = this.#fillStyleInstances.get(fillStyle);
+      const cached = this._fillStyleInstances.get(fillStyle);
       if (cached !== undefined) return cached;
       return new CanvasGradient(fillStyle);
     }
@@ -750,12 +736,12 @@ class CanvasRenderingContext2D {
 
   set fillStyle(value: string | CanvasGradient | CanvasPattern) {
     if (typeof value === "string") {
-      __andromeda__.internal_canvas_set_fill_style(this.#rid, value);
+      __andromeda__.internal_canvas_set_fill_style(this._rid, value);
       return;
     }
     const rid = value[_fillId];
-    this.#fillStyleInstances.set(rid, value);
-    __andromeda__.internal_canvas_set_fill_style(this.#rid, rid);
+    this._fillStyleInstances.set(rid, value);
+    __andromeda__.internal_canvas_set_fill_style(this._rid, rid);
   }
   /**
    * Gets or sets the current stroke style for drawing operations.
@@ -764,10 +750,10 @@ class CanvasRenderingContext2D {
    */
   get strokeStyle(): string | CanvasGradient | CanvasPattern {
     const strokeStyle = __andromeda__.internal_canvas_get_stroke_style(
-      this.#rid,
+      this._rid,
     );
     if (typeof strokeStyle === "number") {
-      const cached = this.#strokeStyleInstances.get(strokeStyle);
+      const cached = this._strokeStyleInstances.get(strokeStyle);
       if (cached !== undefined) return cached;
       return new CanvasGradient(strokeStyle);
     }
@@ -776,25 +762,25 @@ class CanvasRenderingContext2D {
 
   set strokeStyle(value: string | CanvasGradient | CanvasPattern) {
     if (typeof value === "string") {
-      __andromeda__.internal_canvas_set_stroke_style(this.#rid, value);
+      __andromeda__.internal_canvas_set_stroke_style(this._rid, value);
       return;
     }
     const rid = value[_fillId];
-    this.#strokeStyleInstances.set(rid, value);
+    this._strokeStyleInstances.set(rid, value);
     // @ts-ignore internal_canvas_set_stroke_style accepts numbers for gradients/patterns
-    __andromeda__.internal_canvas_set_stroke_style(this.#rid, rid);
+    __andromeda__.internal_canvas_set_stroke_style(this._rid, rid);
   }
   /**
    * Gets or sets the line width for drawing operations.
    * Default is 1.
    */
   get lineWidth(): number {
-    return __andromeda__.internal_canvas_get_line_width(this.#rid);
+    return __andromeda__.internal_canvas_get_line_width(this._rid);
   }
 
   set lineWidth(value: number) {
     if (!Number.isFinite(value) || value <= 0) return;
-    __andromeda__.internal_canvas_set_line_width(this.#rid, value);
+    __andromeda__.internal_canvas_set_line_width(this._rid, value);
   }
 
   /**
@@ -803,13 +789,13 @@ class CanvasRenderingContext2D {
    */
   get lineCap(): CanvasLineCap {
     return __andromeda__.internal_canvas_get_line_cap(
-      this.#rid,
+      this._rid,
     ) as CanvasLineCap;
   }
 
   set lineCap(value: CanvasLineCap) {
     if (value !== "butt" && value !== "round" && value !== "square") return;
-    __andromeda__.internal_canvas_set_line_cap(this.#rid, value);
+    __andromeda__.internal_canvas_set_line_cap(this._rid, value);
   }
 
   /**
@@ -818,13 +804,13 @@ class CanvasRenderingContext2D {
    */
   get lineJoin(): CanvasLineJoin {
     return __andromeda__.internal_canvas_get_line_join(
-      this.#rid,
+      this._rid,
     ) as CanvasLineJoin;
   }
 
   set lineJoin(value: CanvasLineJoin) {
     if (value !== "miter" && value !== "round" && value !== "bevel") return;
-    __andromeda__.internal_canvas_set_line_join(this.#rid, value);
+    __andromeda__.internal_canvas_set_line_join(this._rid, value);
   }
 
   /**
@@ -832,12 +818,12 @@ class CanvasRenderingContext2D {
    * Default is 10.
    */
   get miterLimit(): number {
-    return __andromeda__.internal_canvas_get_miter_limit(this.#rid);
+    return __andromeda__.internal_canvas_get_miter_limit(this._rid);
   }
 
   set miterLimit(value: number) {
     if (!Number.isFinite(value) || value <= 0) return;
-    __andromeda__.internal_canvas_set_miter_limit(this.#rid, value);
+    __andromeda__.internal_canvas_set_miter_limit(this._rid, value);
   }
 
   /**
@@ -852,9 +838,9 @@ class CanvasRenderingContext2D {
       segments.concat(segments) :
       segments;
     __andromeda__.internal_canvas_set_line_dash(
-      this.#rid,
+      this._rid,
       normalized,
-      this.#lineDashOffset,
+      this._lineDashOffset,
     );
   }
 
@@ -862,7 +848,7 @@ class CanvasRenderingContext2D {
    * Returns the current line dash pattern as a sequence of numbers per spec.
    */
   getLineDash(): number[] {
-    const json = __andromeda__.internal_canvas_get_line_dash(this.#rid);
+    const json = __andromeda__.internal_canvas_get_line_dash(this._rid);
     try {
       const info = JSON.parse(json);
       if (Array.isArray(info)) return info.slice();
@@ -879,16 +865,16 @@ class CanvasRenderingContext2D {
   }
 
   get lineDashOffset(): number {
-    return this.#lineDashOffset;
+    return this._lineDashOffset;
   }
 
   set lineDashOffset(value: number) {
     if (!Number.isFinite(value)) return;
-    this.#lineDashOffset = value;
+    this._lineDashOffset = value;
     // Re-apply the current segments with the new offset so existing renderer
     // code (which reads offset from the same setter) stays in sync.
     const segments = this.getLineDash();
-    __andromeda__.internal_canvas_set_line_dash(this.#rid, segments, value);
+    __andromeda__.internal_canvas_set_line_dash(this._rid, segments, value);
   }
 
   /**
@@ -898,11 +884,11 @@ class CanvasRenderingContext2D {
    * Currently stored JS-side only; wiring to the GPU sampler is a follow-up.
    */
   get imageSmoothingEnabled(): boolean {
-    return this.#imageSmoothingEnabled;
+    return this._imageSmoothingEnabled;
   }
 
   set imageSmoothingEnabled(value: boolean) {
-    this.#imageSmoothingEnabled = !!value;
+    this._imageSmoothingEnabled = !!value;
   }
 
   /**
@@ -910,12 +896,12 @@ class CanvasRenderingContext2D {
    * Default is "low".
    */
   get imageSmoothingQuality(): ImageSmoothingQuality {
-    return this.#imageSmoothingQuality;
+    return this._imageSmoothingQuality;
   }
 
   set imageSmoothingQuality(value: ImageSmoothingQuality) {
     if (value !== "low" && value !== "medium" && value !== "high") return;
-    this.#imageSmoothingQuality = value;
+    this._imageSmoothingQuality = value;
   }
 
   /**
@@ -923,22 +909,22 @@ class CanvasRenderingContext2D {
    * Default is "none". Currently stored but not applied in the renderer.
    */
   get filter(): string {
-    return this.#filter;
+    return this._filter;
   }
 
   set filter(value: string) {
-    this.#filter = typeof value === "string" ? value : "none";
+    this._filter = typeof value === "string" ? value : "none";
   }
 
   /**
    * Gets or sets the shadow blur amount.
    */
   get shadowBlur(): number {
-    return __andromeda__.internal_canvas_get_shadow_blur(this.#rid);
+    return __andromeda__.internal_canvas_get_shadow_blur(this._rid);
   }
 
   set shadowBlur(value: number) {
-    __andromeda__.internal_canvas_set_shadow_blur(this.#rid, value);
+    __andromeda__.internal_canvas_set_shadow_blur(this._rid, value);
   }
 
   /**
@@ -946,33 +932,33 @@ class CanvasRenderingContext2D {
    * Accepts CSS color strings like '#000000', 'rgba(0, 0, 0, 0.5)', 'black', etc.
    */
   get shadowColor(): string {
-    return __andromeda__.internal_canvas_get_shadow_color(this.#rid);
+    return __andromeda__.internal_canvas_get_shadow_color(this._rid);
   }
 
   set shadowColor(value: string) {
-    __andromeda__.internal_canvas_set_shadow_color(this.#rid, value);
+    __andromeda__.internal_canvas_set_shadow_color(this._rid, value);
   }
 
   /**
    * Gets or sets the shadow offset in the X direction.
    */
   get shadowOffsetX(): number {
-    return __andromeda__.internal_canvas_get_shadow_offset_x(this.#rid);
+    return __andromeda__.internal_canvas_get_shadow_offset_x(this._rid);
   }
 
   set shadowOffsetX(value: number) {
-    __andromeda__.internal_canvas_set_shadow_offset_x(this.#rid, value);
+    __andromeda__.internal_canvas_set_shadow_offset_x(this._rid, value);
   }
 
   /**
    * Gets or sets the shadow offset in the Y direction.
    */
   get shadowOffsetY(): number {
-    return __andromeda__.internal_canvas_get_shadow_offset_y(this.#rid);
+    return __andromeda__.internal_canvas_get_shadow_offset_y(this._rid);
   }
 
   set shadowOffsetY(value: number) {
-    __andromeda__.internal_canvas_set_shadow_offset_y(this.#rid, value);
+    __andromeda__.internal_canvas_set_shadow_offset_y(this._rid, value);
   }
 
   /**
@@ -1002,7 +988,7 @@ class CanvasRenderingContext2D {
       );
     }
     __andromeda__.internal_canvas_arc(
-      this.#rid,
+      this._rid,
       x,
       y,
       radius,
@@ -1016,14 +1002,14 @@ class CanvasRenderingContext2D {
    * Creates an arc to the canvas.
    */
   arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void {
-    __andromeda__.internal_canvas_arc_to(this.#rid, x1, y1, x2, y2, radius);
+    __andromeda__.internal_canvas_arc_to(this._rid, x1, y1, x2, y2, radius);
   }
 
   /**
    * Begin a new path on the canvas.
    */
   beginPath(): void {
-    __andromeda__.internal_canvas_begin_path(this.#rid);
+    __andromeda__.internal_canvas_begin_path(this._rid);
   }
 
   /**
@@ -1038,7 +1024,7 @@ class CanvasRenderingContext2D {
     y: number,
   ): void {
     __andromeda__.internal_canvas_bezier_curve_to(
-      this.#rid,
+      this._rid,
       cp1x,
       cp1y,
       cp2x,
@@ -1051,7 +1037,7 @@ class CanvasRenderingContext2D {
    * Clears the specified rectangular area, making it fully transparent.
    */
   clearRect(x: number, y: number, width: number, height: number): void {
-    __andromeda__.internal_canvas_clear_rect(this.#rid, x, y, width, height);
+    __andromeda__.internal_canvas_clear_rect(this._rid, x, y, width, height);
   }
 
   /**
@@ -1124,7 +1110,7 @@ class CanvasRenderingContext2D {
       typeof (image as unknown as { __getRid?: () => number; }).__getRid ===
           "function" ?
         (image as unknown as { __getRid: () => number; }).__getRid() :
-        (image["#rid" as keyof ImageBitmap] as number);
+        (image["_rid" as keyof ImageBitmap] as number);
     if (typeof imageRid !== "number") {
       return null;
     }
@@ -1150,35 +1136,35 @@ class CanvasRenderingContext2D {
    * Closes the current path on the canvas.
    */
   closePath(): void {
-    __andromeda__.internal_canvas_close_path(this.#rid);
+    __andromeda__.internal_canvas_close_path(this._rid);
   }
 
   /**
    * Draws a filled rectangle whose starting corner is at (x, y).
    */
   fillRect(x: number, y: number, width: number, height: number): void {
-    __andromeda__.internal_canvas_fill_rect(this.#rid, x, y, width, height);
+    __andromeda__.internal_canvas_fill_rect(this._rid, x, y, width, height);
   }
 
   /**
    * Draws a rectangle that is stroked (outlined) according to the current strokeStyle.
    */
   strokeRect(x: number, y: number, width: number, height: number): void {
-    __andromeda__.internal_canvas_stroke_rect(this.#rid, x, y, width, height);
+    __andromeda__.internal_canvas_stroke_rect(this._rid, x, y, width, height);
   }
 
   /**
    * Moves the path starting point to the specified coordinates.
    */
   moveTo(x: number, y: number): void {
-    __andromeda__.internal_canvas_move_to(this.#rid, x, y);
+    __andromeda__.internal_canvas_move_to(this._rid, x, y);
   }
 
   /**
    * Connects the last point in the current sub-path to the specified coordinates with a straight line.
    */
   lineTo(x: number, y: number): void {
-    __andromeda__.internal_canvas_line_to(this.#rid, x, y);
+    __andromeda__.internal_canvas_line_to(this._rid, x, y);
   }
 
   /**
@@ -1187,12 +1173,12 @@ class CanvasRenderingContext2D {
   fill(pathOrRule?: Path2D | CanvasFillRule, _fillRule?: CanvasFillRule): void {
     if (isPath2D(pathOrRule)) {
       __andromeda__.internal_canvas_fill_path2d(
-        this.#rid,
+        this._rid,
         (pathOrRule as Path2D).getRid(),
       );
       return;
     }
-    __andromeda__.internal_canvas_fill(this.#rid);
+    __andromeda__.internal_canvas_fill(this._rid);
   }
 
   /**
@@ -1201,26 +1187,26 @@ class CanvasRenderingContext2D {
   stroke(path?: Path2D): void {
     if (isPath2D(path)) {
       __andromeda__.internal_canvas_stroke_path2d(
-        this.#rid,
+        this._rid,
         (path as Path2D).getRid(),
       );
       return;
     }
-    __andromeda__.internal_canvas_stroke(this.#rid);
+    __andromeda__.internal_canvas_stroke(this._rid);
   }
 
   /**
    * Adds a rectangle to the current path.
    */
   rect(x: number, y: number, width: number, height: number): void {
-    __andromeda__.internal_canvas_rect(this.#rid, x, y, width, height);
+    __andromeda__.internal_canvas_rect(this._rid, x, y, width, height);
   }
 
   /**
    * Creates a quadratic Bézier curve to the specified point.
    */
   quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
-    __andromeda__.internal_canvas_quadratic_curve_to(this.#rid, cpx, cpy, x, y);
+    __andromeda__.internal_canvas_quadratic_curve_to(this._rid, cpx, cpy, x, y);
   }
 
   /**
@@ -1237,7 +1223,7 @@ class CanvasRenderingContext2D {
     counterclockwise?: boolean,
   ): void {
     __andromeda__.internal_canvas_ellipse(
-      this.#rid,
+      this._rid,
       x,
       y,
       radiusX,
@@ -1263,7 +1249,7 @@ class CanvasRenderingContext2D {
   ): void {
     const [tl, tr, br, bl] = normalizeRoundRectRadii(radii);
     __andromeda__.internal_canvas_round_rect(
-      this.#rid,
+      this._rid,
       x,
       y,
       width,
@@ -1279,58 +1265,58 @@ class CanvasRenderingContext2D {
    * Saves the current canvas state (styles, transformations, etc.) to a stack.
    */
   save(): void {
-    __andromeda__.internal_canvas_save(this.#rid);
+    __andromeda__.internal_canvas_save(this._rid);
   }
 
   /**
    * Restores the most recently saved canvas state from the stack.
    */
   restore(): void {
-    __andromeda__.internal_canvas_restore(this.#rid);
+    __andromeda__.internal_canvas_restore(this._rid);
   }
 
   /**
    * Resets the rendering context to its default state per the Offscreen Canvas
    */
   reset(): void {
-    __andromeda__.internal_canvas_reset_bitmap(this.#rid);
-    __andromeda__.internal_canvas_reset_state_stack(this.#rid);
+    __andromeda__.internal_canvas_reset_bitmap(this._rid);
+    __andromeda__.internal_canvas_reset_state_stack(this._rid);
     this.resetTransform();
     this.beginPath();
-    __andromeda__.internal_canvas_set_fill_style(this.#rid, "#000000");
-    __andromeda__.internal_canvas_set_stroke_style(this.#rid, "#000000");
-    __andromeda__.internal_canvas_set_line_width(this.#rid, 1);
-    __andromeda__.internal_canvas_set_line_cap(this.#rid, "butt");
-    __andromeda__.internal_canvas_set_line_join(this.#rid, "miter");
-    __andromeda__.internal_canvas_set_miter_limit(this.#rid, 10);
-    __andromeda__.internal_canvas_set_line_dash(this.#rid, [], 0);
-    __andromeda__.internal_canvas_set_global_alpha(this.#rid, 1);
+    __andromeda__.internal_canvas_set_fill_style(this._rid, "#000000");
+    __andromeda__.internal_canvas_set_stroke_style(this._rid, "#000000");
+    __andromeda__.internal_canvas_set_line_width(this._rid, 1);
+    __andromeda__.internal_canvas_set_line_cap(this._rid, "butt");
+    __andromeda__.internal_canvas_set_line_join(this._rid, "miter");
+    __andromeda__.internal_canvas_set_miter_limit(this._rid, 10);
+    __andromeda__.internal_canvas_set_line_dash(this._rid, [], 0);
+    __andromeda__.internal_canvas_set_global_alpha(this._rid, 1);
     __andromeda__.internal_canvas_set_global_composite_operation(
-      this.#rid,
+      this._rid,
       "source-over",
     );
-    __andromeda__.internal_canvas_set_shadow_blur(this.#rid, 0);
+    __andromeda__.internal_canvas_set_shadow_blur(this._rid, 0);
     __andromeda__.internal_canvas_set_shadow_color(
-      this.#rid,
+      this._rid,
       "rgba(0, 0, 0, 0)",
     );
-    __andromeda__.internal_canvas_set_shadow_offset_x(this.#rid, 0);
-    __andromeda__.internal_canvas_set_shadow_offset_y(this.#rid, 0);
-    __andromeda__.internal_canvas_set_font(this.#rid, "10px sans-serif");
-    __andromeda__.internal_canvas_set_text_align(this.#rid, "start");
-    __andromeda__.internal_canvas_set_text_baseline(this.#rid, "alphabetic");
-    __andromeda__.internal_canvas_set_direction(this.#rid, "inherit");
-    __andromeda__.internal_canvas_set_letter_spacing(this.#rid, "0px");
-    __andromeda__.internal_canvas_set_word_spacing(this.#rid, "0px");
-    __andromeda__.internal_canvas_set_font_kerning(this.#rid, "auto");
-    __andromeda__.internal_canvas_set_font_stretch(this.#rid, "normal");
-    __andromeda__.internal_canvas_set_font_variant_caps(this.#rid, "normal");
-    __andromeda__.internal_canvas_set_text_rendering(this.#rid, "auto");
-    __andromeda__.internal_canvas_set_lang(this.#rid, "inherit");
-    this.#lineDashOffset = 0;
-    this.#imageSmoothingEnabled = true;
-    this.#imageSmoothingQuality = "low";
-    this.#filter = "none";
+    __andromeda__.internal_canvas_set_shadow_offset_x(this._rid, 0);
+    __andromeda__.internal_canvas_set_shadow_offset_y(this._rid, 0);
+    __andromeda__.internal_canvas_set_font(this._rid, "10px sans-serif");
+    __andromeda__.internal_canvas_set_text_align(this._rid, "start");
+    __andromeda__.internal_canvas_set_text_baseline(this._rid, "alphabetic");
+    __andromeda__.internal_canvas_set_direction(this._rid, "inherit");
+    __andromeda__.internal_canvas_set_letter_spacing(this._rid, "0px");
+    __andromeda__.internal_canvas_set_word_spacing(this._rid, "0px");
+    __andromeda__.internal_canvas_set_font_kerning(this._rid, "auto");
+    __andromeda__.internal_canvas_set_font_stretch(this._rid, "normal");
+    __andromeda__.internal_canvas_set_font_variant_caps(this._rid, "normal");
+    __andromeda__.internal_canvas_set_text_rendering(this._rid, "auto");
+    __andromeda__.internal_canvas_set_lang(this._rid, "inherit");
+    this._lineDashOffset = 0;
+    this._imageSmoothingEnabled = true;
+    this._imageSmoothingQuality = "low";
+    this._filter = "none";
   }
 
   /**
@@ -1346,7 +1332,7 @@ class CanvasRenderingContext2D {
    * @param angle The rotation angle, clockwise in radians.
    */
   rotate(angle: number): void {
-    __andromeda__.internal_canvas_rotate(this.#rid, angle);
+    __andromeda__.internal_canvas_rotate(this._rid, angle);
   }
 
   /**
@@ -1355,7 +1341,7 @@ class CanvasRenderingContext2D {
    * @param y Scaling factor in the vertical direction.
    */
   scale(x: number, y: number): void {
-    __andromeda__.internal_canvas_scale(this.#rid, x, y);
+    __andromeda__.internal_canvas_scale(this._rid, x, y);
   }
 
   /**
@@ -1364,7 +1350,7 @@ class CanvasRenderingContext2D {
    * @param y Distance to move in the vertical direction.
    */
   translate(x: number, y: number): void {
-    __andromeda__.internal_canvas_translate(this.#rid, x, y);
+    __andromeda__.internal_canvas_translate(this._rid, x, y);
   }
 
   /**
@@ -1378,7 +1364,7 @@ class CanvasRenderingContext2D {
     e: number,
     f: number,
   ): void {
-    __andromeda__.internal_canvas_transform(this.#rid, a, b, c, d, e, f);
+    __andromeda__.internal_canvas_transform(this._rid, a, b, c, d, e, f);
   }
 
   /**
@@ -1396,12 +1382,12 @@ class CanvasRenderingContext2D {
     f?: number,
   ): void {
     if (aOrMatrix === undefined || aOrMatrix === null) {
-      __andromeda__.internal_canvas_reset_transform(this.#rid);
+      __andromeda__.internal_canvas_reset_transform(this._rid);
       return;
     }
     if (typeof aOrMatrix === "number") {
       __andromeda__.internal_canvas_set_transform(
-        this.#rid,
+        this._rid,
         aOrMatrix,
         b!,
         c!,
@@ -1413,7 +1399,7 @@ class CanvasRenderingContext2D {
     }
     const m = parseMatrixInit(aOrMatrix);
     __andromeda__.internal_canvas_set_transform(
-      this.#rid,
+      this._rid,
       m.a,
       m.b,
       m.c,
@@ -1427,14 +1413,14 @@ class CanvasRenderingContext2D {
    * Resets the current transform to the identity matrix.
    */
   resetTransform(): void {
-    __andromeda__.internal_canvas_reset_transform(this.#rid);
+    __andromeda__.internal_canvas_reset_transform(this._rid);
   }
 
   /**
    * Returns the current transformation matrix as a `DOMMatrix`
    */
   getTransform(): DOMMatrix {
-    const json = __andromeda__.internal_canvas_get_transform(this.#rid);
+    const json = __andromeda__.internal_canvas_get_transform(this._rid);
     const parsed = JSON.parse(json) as DOMMatrix2DInit;
     return new DOMMatrix([
       parsed.a ?? 1,
@@ -1450,107 +1436,107 @@ class CanvasRenderingContext2D {
    * Gets or sets the current text font.
    */
   get font(): string {
-    return __andromeda__.internal_canvas_get_font(this.#rid);
+    return __andromeda__.internal_canvas_get_font(this._rid);
   }
 
   set font(value: string) {
-    __andromeda__.internal_canvas_set_font(this.#rid, value);
+    __andromeda__.internal_canvas_set_font(this._rid, value);
   }
 
   /**
    * Gets or sets the text alignment.
    */
   get textAlign(): string {
-    return __andromeda__.internal_canvas_get_text_align(this.#rid);
+    return __andromeda__.internal_canvas_get_text_align(this._rid);
   }
 
   set textAlign(value: string) {
-    __andromeda__.internal_canvas_set_text_align(this.#rid, value);
+    __andromeda__.internal_canvas_set_text_align(this._rid, value);
   }
 
   /**
    * Gets or sets the text baseline.
    */
   get textBaseline(): string {
-    return __andromeda__.internal_canvas_get_text_baseline(this.#rid);
+    return __andromeda__.internal_canvas_get_text_baseline(this._rid);
   }
 
   set textBaseline(value: string) {
-    __andromeda__.internal_canvas_set_text_baseline(this.#rid, value);
+    __andromeda__.internal_canvas_set_text_baseline(this._rid, value);
   }
 
   /**
    * Gets or sets the text direction.
    */
   get direction(): string {
-    return __andromeda__.internal_canvas_get_direction(this.#rid);
+    return __andromeda__.internal_canvas_get_direction(this._rid);
   }
 
   set direction(value: string) {
-    __andromeda__.internal_canvas_set_direction(this.#rid, value);
+    __andromeda__.internal_canvas_set_direction(this._rid, value);
   }
 
   get letterSpacing(): string {
-    return __andromeda__.internal_canvas_get_letter_spacing(this.#rid);
+    return __andromeda__.internal_canvas_get_letter_spacing(this._rid);
   }
 
   set letterSpacing(value: string) {
-    __andromeda__.internal_canvas_set_letter_spacing(this.#rid, value);
+    __andromeda__.internal_canvas_set_letter_spacing(this._rid, value);
   }
 
   get wordSpacing(): string {
-    return __andromeda__.internal_canvas_get_word_spacing(this.#rid);
+    return __andromeda__.internal_canvas_get_word_spacing(this._rid);
   }
 
   set wordSpacing(value: string) {
-    __andromeda__.internal_canvas_set_word_spacing(this.#rid, value);
+    __andromeda__.internal_canvas_set_word_spacing(this._rid, value);
   }
 
   get fontKerning(): string {
-    return __andromeda__.internal_canvas_get_font_kerning(this.#rid);
+    return __andromeda__.internal_canvas_get_font_kerning(this._rid);
   }
 
   set fontKerning(value: string) {
-    __andromeda__.internal_canvas_set_font_kerning(this.#rid, value);
+    __andromeda__.internal_canvas_set_font_kerning(this._rid, value);
   }
 
   get fontStretch(): string {
-    return __andromeda__.internal_canvas_get_font_stretch(this.#rid);
+    return __andromeda__.internal_canvas_get_font_stretch(this._rid);
   }
 
   set fontStretch(value: string) {
-    __andromeda__.internal_canvas_set_font_stretch(this.#rid, value);
+    __andromeda__.internal_canvas_set_font_stretch(this._rid, value);
   }
 
   get fontVariantCaps(): string {
-    return __andromeda__.internal_canvas_get_font_variant_caps(this.#rid);
+    return __andromeda__.internal_canvas_get_font_variant_caps(this._rid);
   }
 
   set fontVariantCaps(value: string) {
-    __andromeda__.internal_canvas_set_font_variant_caps(this.#rid, value);
+    __andromeda__.internal_canvas_set_font_variant_caps(this._rid, value);
   }
 
   get textRendering(): string {
-    return __andromeda__.internal_canvas_get_text_rendering(this.#rid);
+    return __andromeda__.internal_canvas_get_text_rendering(this._rid);
   }
 
   set textRendering(value: string) {
-    __andromeda__.internal_canvas_set_text_rendering(this.#rid, value);
+    __andromeda__.internal_canvas_set_text_rendering(this._rid, value);
   }
 
   get lang(): string {
-    return __andromeda__.internal_canvas_get_lang(this.#rid);
+    return __andromeda__.internal_canvas_get_lang(this._rid);
   }
 
   set lang(value: string) {
-    __andromeda__.internal_canvas_set_lang(this.#rid, value);
+    __andromeda__.internal_canvas_set_lang(this._rid, value);
   }
 
   /**
    * Returns a TextMetrics object containing the measured dimensions of the specified text.
    */
   measureText(text: string): TextMetrics {
-    const json = __andromeda__.internal_canvas_measure_text(this.#rid, text);
+    const json = __andromeda__.internal_canvas_measure_text(this._rid, text);
     const data = JSON.parse(json);
     return new TextMetrics(
       data.width,
@@ -1573,9 +1559,9 @@ class CanvasRenderingContext2D {
    */
   fillText(text: string, x: number, y: number, maxWidth?: number): void {
     if (maxWidth !== undefined) {
-      __andromeda__.internal_canvas_fill_text(this.#rid, text, x, y, maxWidth);
+      __andromeda__.internal_canvas_fill_text(this._rid, text, x, y, maxWidth);
     } else {
-      __andromeda__.internal_canvas_fill_text(this.#rid, text, x, y);
+      __andromeda__.internal_canvas_fill_text(this._rid, text, x, y);
     }
   }
 
@@ -1585,14 +1571,14 @@ class CanvasRenderingContext2D {
   strokeText(text: string, x: number, y: number, maxWidth?: number): void {
     if (maxWidth !== undefined) {
       __andromeda__.internal_canvas_stroke_text(
-        this.#rid,
+        this._rid,
         text,
         x,
         y,
         maxWidth,
       );
     } else {
-      __andromeda__.internal_canvas_stroke_text(this.#rid, text, x, y);
+      __andromeda__.internal_canvas_stroke_text(this._rid, text, x, y);
     }
   }
 
@@ -1620,7 +1606,7 @@ class CanvasRenderingContext2D {
       typeof yOrRule === "string" ? yOrRule : "nonzero"
     ) as CanvasFillRule;
     return __andromeda__.internal_canvas_is_point_in_current_path(
-      this.#rid,
+      this._rid,
       pathOrX as number,
       xOrY,
       rule,
@@ -1641,7 +1627,7 @@ class CanvasRenderingContext2D {
       );
     }
     return __andromeda__.internal_canvas_is_point_in_current_stroke(
-      this.#rid,
+      this._rid,
       pathOrX as number,
       xOrY,
       this.lineWidth,
@@ -1666,7 +1652,7 @@ class CanvasRenderingContext2D {
       // drawImage(image, dx, dy)
       const [dx, dy] = args;
       __andromeda__.internal_canvas_draw_image(
-        this.#rid,
+        this._rid,
         imageRid,
         0,
         0,
@@ -1681,7 +1667,7 @@ class CanvasRenderingContext2D {
       // drawImage(image, dx, dy, dWidth, dHeight)
       const [dx, dy, dWidth, dHeight] = args;
       __andromeda__.internal_canvas_draw_image(
-        this.#rid,
+        this._rid,
         imageRid,
         0,
         0,
@@ -1696,7 +1682,7 @@ class CanvasRenderingContext2D {
       // drawImage(image, sx, sy, sWidth, sHeight, dx, dy, dWidth, dHeight)
       const [sx, sy, sWidth, sHeight, dx, dy, dWidth, dHeight] = args;
       __andromeda__.internal_canvas_draw_image(
-        this.#rid,
+        this._rid,
         imageRid,
         sx,
         sy,
@@ -1756,7 +1742,7 @@ class CanvasRenderingContext2D {
    */
   getImageData(sx: number, sy: number, sw: number, sh: number): ImageData {
     const rid = __andromeda__.internal_canvas_get_image_data(
-      this.#rid,
+      this._rid,
       sx,
       sy,
       sw,
@@ -1816,7 +1802,7 @@ class CanvasRenderingContext2D {
         );
       }
     }
-    __andromeda__.internal_canvas_put_image_data(this.#rid, imageRid, dx, dy);
+    __andromeda__.internal_canvas_put_image_data(this._rid, imageRid, dx, dy);
   }
 
   /**
@@ -1825,12 +1811,12 @@ class CanvasRenderingContext2D {
   clip(pathOrRule?: Path2D | CanvasFillRule, _fillRule?: CanvasFillRule): void {
     if (isPath2D(pathOrRule)) {
       __andromeda__.internal_canvas_clip_path2d(
-        this.#rid,
+        this._rid,
         (pathOrRule as Path2D).getRid(),
       );
       return;
     }
-    __andromeda__.internal_canvas_clip_current(this.#rid);
+    __andromeda__.internal_canvas_clip_current(this._rid);
   }
 }
 
@@ -1838,9 +1824,11 @@ const _fillId = Symbol("[[fillId]]");
 
 class CanvasGradient {
   [_fillId]: number;
+  _fillRid: number;
 
   constructor(rid: number) {
     this[_fillId] = rid;
+    this._fillRid = rid;
   }
   /**
    * Adds a new color stop to the gradient.
@@ -1872,9 +1860,11 @@ class CanvasGradient {
  */
 class CanvasPattern {
   [_fillId]: number;
+  _fillRid: number;
 
   constructor(rid: number) {
     this[_fillId] = rid;
+    this._fillRid = rid;
   }
 
   /**
@@ -2111,6 +2101,10 @@ class TextMetrics {
     this.ideographicBaseline = ideographicBaseline;
   }
 }
+
+__andromeda__.internal_canvas_install_native_ctx(
+  CanvasRenderingContext2D.prototype,
+);
 
 // Export classes to global scope
 Object.assign(globalThis, {

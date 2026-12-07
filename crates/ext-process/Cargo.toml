@@ -10,6 +10,7 @@ hotpath = ["hotpath/hotpath"]
 
 [dependencies]
 andromeda-core.workspace = true
+andromeda-native.workspace = true
 hotpath.workspace = true
 nova_vm = { workspace = true, features = ["typescript"] }
 signal-hook.workspace = true

@@ -66,6 +66,13 @@ interface RequestInit {
 }
 
 // Use symbols instead of private fields for internal state
+const URL = globalThis.URL;
+const AbortSignal = globalThis.AbortSignal;
+const cacheRequestBrand = new WeakSet<object>();
+const cacheRequestString = String;
+const cacheRequestApply = Reflect.apply;
+const cacheRequestHas = WeakSet.prototype.has;
+const cacheRequestAdd = WeakSet.prototype.add;
 const REQUEST_INTERNAL = Symbol("request.internal");
 const REQUEST_HEADERS = Symbol("request.headers");
 const REQUEST_SIGNAL = Symbol("request.signal");
@@ -85,6 +92,7 @@ class Request extends BodyMixin {
   ) {
     // Initialize body as null initially
     super(null, null);
+    cacheRequestApply(cacheRequestAdd, cacheRequestBrand, [this]);
 
     // Initialize internal fields using symbols (not declared as class fields)
     (this as any)[REQUEST_INTERNAL] = null;
@@ -604,3 +612,19 @@ function validateAndNormalizeMethod(method: string): string {
 }
 
 (globalThis as any).Request = Request;
+
+(globalThis as any).__andromeda__?.internal_cache_register?.("request", (action: string, value: any) => {
+  if (action === "new") {
+    if (cacheRequestApply(cacheRequestHas, cacheRequestBrand, [value])) return value;
+    if (typeof value === "symbol") throw new TypeError("A Symbol cannot be converted to a Request URL");
+    return new Request(cacheRequestString(value));
+  }
+  if (action === "restore") {
+    const request = new Request(value.url, { headers: value.headers });
+    setHeadersGuard((request as any)[REQUEST_HEADERS], "immutable");
+    return request;
+  }
+  if (!cacheRequestApply(cacheRequestHas, cacheRequestBrand, [value])) throw new TypeError("Expected a Request");
+  const internal = value[REQUEST_INTERNAL];
+  return { url: internal.url, method: internal.method, headers: getHeadersList(value[REQUEST_HEADERS]) };
+});

@@ -8,21 +8,48 @@ use crate::FillStyle;
 use crate::fill_style;
 
 use super::*;
+pub struct CachedTextGpu {
+    pub texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    pub width: u32,
+    pub height: u32,
+    pub baseline_y: f32,
+    pub x_offset: f32,
+    pub ascent: f32,
+    pub descent: f32,
+    pub advance_width: f32,
+}
+
 pub struct Renderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub pipeline: wgpu::RenderPipeline,
+    pub clear_pipeline: wgpu::RenderPipeline,
+    pub bind_group_layout: wgpu::BindGroupLayout,
     /// Multisampled color target.
     pub background: wgpu::Texture,
+    pub background_view: wgpu::TextureView,
     pub resolve_target: wgpu::Texture,
+    pub resolve_view: wgpu::TextureView,
     pub stencil_texture: wgpu::Texture,
+    pub stencil_view: wgpu::TextureView,
     pub default_sampler: wgpu::Sampler,
     pub default_texture: wgpu::Texture,
+    pub default_texture_view: wgpu::TextureView,
+    pub default_gradient_buffer: wgpu::Buffer,
+    pub uniform_pool: Vec<wgpu::Buffer>,
+    pub uniform_cursor: usize,
+    pub frame_vertex_data: Vec<u8>,
+    pub frame_vertex_buffer: wgpu::Buffer,
+    pub frame_vertex_capacity: u64,
+    pub pending_clear_color: Option<wgpu::Color>,
 
     pub dimensions: Dimensions,
     pub commands: Vec<RenderCommand>,
     /// Cache of loaded textures by image resource ID
     pub texture_cache: std::collections::HashMap<u32, wgpu::Texture>,
+    /// Bounded GPU texture cache for rendered text strings.
+    pub text_texture_cache: lru::LruCache<crate::text::TextCacheKey, CachedTextGpu>,
     /// Current clipping path
     pub clip_path: Option<Path>,
     pub flip_v_next: bool,
@@ -358,18 +385,124 @@ impl Renderer {
             },
         );
 
+        let background_view = background.create_view(&Default::default());
+        let resolve_view = resolve_target.create_view(&Default::default());
+        let stencil_view = stencil_texture.create_view(&Default::default());
+        let default_texture_view = default_texture.create_view(&Default::default());
+        let default_gradient_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Default Gradient"),
+            mapped_at_creation: false,
+            size: 32,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+        });
+        let initial_vertex_capacity: u64 = 64 * 1024;
+        let frame_vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Frame Vertex Buffer"),
+            mapped_at_creation: false,
+            size: initial_vertex_capacity,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
+        });
+
+        let clear_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Clear Pipeline"),
+            layout: Some(&pipeline_layout),
+            cache: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 4 * 4,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 8,
+                            shader_location: 1,
+                        },
+                    ],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24PlusStencil8,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState {
+                    front: wgpu::StencilFaceState {
+                        compare: wgpu::CompareFunction::Equal,
+                        fail_op: wgpu::StencilOperation::Keep,
+                        depth_fail_op: wgpu::StencilOperation::Keep,
+                        pass_op: wgpu::StencilOperation::Keep,
+                    },
+                    back: wgpu::StencilFaceState {
+                        compare: wgpu::CompareFunction::Equal,
+                        fail_op: wgpu::StencilOperation::Keep,
+                        depth_fail_op: wgpu::StencilOperation::Keep,
+                        pass_op: wgpu::StencilOperation::Keep,
+                    },
+                    read_mask: 0xFF,
+                    write_mask: 0x00,
+                },
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: MSAA_SAMPLES,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview_mask: None,
+        });
+
         Self {
             device,
             queue,
             pipeline,
+            clear_pipeline,
+            bind_group_layout,
             background,
+            background_view,
             resolve_target,
+            resolve_view,
             stencil_texture,
+            stencil_view,
             default_sampler,
             default_texture,
+            default_texture_view,
+            default_gradient_buffer,
+            uniform_pool: Vec::with_capacity(64),
+            uniform_cursor: 0,
+            frame_vertex_data: Vec::with_capacity(initial_vertex_capacity as usize),
+            frame_vertex_buffer,
+            frame_vertex_capacity: initial_vertex_capacity,
+            pending_clear_color: None,
             dimensions,
             commands: vec![],
             texture_cache: std::collections::HashMap::new(),
+            text_texture_cache: lru::LruCache::new(std::num::NonZeroUsize::new(256).unwrap()),
             clip_path: None,
             flip_v_next: false,
             has_rendered: false,
@@ -378,8 +511,24 @@ impl Renderer {
 
     pub fn render_all(&mut self) {
         // Keep the last frame when re-rendering an already-finalized canvas
-        if self.commands.is_empty() && self.has_rendered {
+        if self.commands.is_empty() && self.pending_clear_color.is_none() && self.has_rendered {
             return;
+        }
+
+        if !self.frame_vertex_data.is_empty() {
+            let needed = self.frame_vertex_data.len() as u64;
+            if needed > self.frame_vertex_capacity {
+                let new_cap = needed.next_power_of_two().max(64 * 1024);
+                self.frame_vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Frame Vertex Buffer"),
+                    mapped_at_creation: false,
+                    size: new_cap,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
+                });
+                self.frame_vertex_capacity = new_cap;
+            }
+            self.queue
+                .write_buffer(&self.frame_vertex_buffer, 0, &self.frame_vertex_data);
         }
 
         let mut encoder = self
@@ -391,30 +540,34 @@ impl Renderer {
             self.render_clip_to_stencil(&mut encoder, clip_path);
         }
 
+        let clear_color = self.pending_clear_color.take();
+        let color_load = if let Some(color) = clear_color {
+            wgpu::LoadOp::Clear(color)
+        } else if self.has_rendered {
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(wgpu::Color {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            })
+        };
+
         {
-            let resolve_view = self.resolve_target.create_view(&Default::default());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.background.create_view(&Default::default()),
+                    view: &self.background_view,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: if self.has_rendered {
-                            wgpu::LoadOp::Load
-                        } else {
-                            wgpu::LoadOp::Clear(wgpu::Color {
-                                r: 1.0,
-                                g: 1.0,
-                                b: 1.0,
-                                a: 1.0,
-                            })
-                        },
+                        load: color_load,
                         store: wgpu::StoreOp::Store,
                     },
-                    resolve_target: Some(&resolve_view),
+                    resolve_target: Some(&self.resolve_view),
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.stencil_texture.create_view(&Default::default()),
+                    view: &self.stencil_view,
                     depth_ops: None,
                     stencil_ops: Some(wgpu::Operations {
                         // Fresh stencil contents are undefined; clear them when there's no clip path
@@ -431,14 +584,24 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            pass.set_pipeline(&self.pipeline);
-            // Set stencil reference value to 1 (only draw where stencil is 1)
-            pass.set_stencil_reference(if self.clip_path.is_some() { 1 } else { 0 });
+            if !self.commands.is_empty() {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_stencil_reference(if self.clip_path.is_some() { 1 } else { 0 });
+                pass.set_vertex_buffer(0, self.frame_vertex_buffer.slice(..));
 
-            for command in &self.commands {
-                pass.set_bind_group(0, &command.bind_group, &[]);
-                pass.set_vertex_buffer(0, command.vertex.slice(..));
-                pass.draw(0..command.length, 0..1);
+                let mut using_clear = false;
+                for command in &self.commands {
+                    if command.is_clear != using_clear {
+                        pass.set_pipeline(if command.is_clear {
+                            &self.clear_pipeline
+                        } else {
+                            &self.pipeline
+                        });
+                        using_clear = command.is_clear;
+                    }
+                    pass.set_bind_group(0, &command.bind_group, &[]);
+                    pass.draw(command.first_vertex..command.first_vertex + command.length, 0..1);
+                }
             }
         }
 
@@ -447,31 +610,35 @@ impl Renderer {
 
         // Retaining submitted commands would replay old draws and accumulate GPU resources.
         self.commands.clear();
+        self.frame_vertex_data.clear();
+        self.uniform_cursor = 0;
     }
 
     /// Drop pending work and reset the bitmap to transparent black (CanvasRenderingContext2D.reset()).
     pub fn reset_bitmap(&mut self) {
         self.commands.clear();
+        self.frame_vertex_data.clear();
+        self.uniform_cursor = 0;
+        self.pending_clear_color = None;
         self.clip_path = None;
 
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
-            let resolve_view = self.resolve_target.create_view(&Default::default());
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Canvas reset"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.background.create_view(&Default::default()),
+                    view: &self.background_view,
                     depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
                     },
-                    resolve_target: Some(&resolve_view),
+                    resolve_target: Some(&self.resolve_view),
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.stencil_texture.create_view(&Default::default()),
+                    view: &self.stencil_view,
                     depth_ops: None,
                     stencil_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0),
@@ -576,59 +743,74 @@ impl Renderer {
         self.create_render_command_with_texture_view(data, texture_view);
     }
 
+    fn next_uniform_buffer(&mut self) -> &wgpu::Buffer {
+        let idx = self.uniform_cursor;
+        if idx >= self.uniform_pool.len() {
+            let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Uniforms"),
+                mapped_at_creation: false,
+                size: 192,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM,
+            });
+            self.uniform_pool.push(buf);
+        }
+        self.uniform_cursor += 1;
+        &self.uniform_pool[idx]
+    }
+
     pub fn create_render_command_with_texture_view(
         &mut self,
         data: RenderData,
         texture_view: Option<wgpu::TextureView>,
     ) {
-        let uniforms = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Uniforms"),
-            mapped_at_creation: false,
-            size: 192, // Size required by shader with shadow and line style fields (with proper alignment)
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM,
-        });
-        self.queue
-            .write_buffer(&uniforms, 0, &data.fill_data.uniforms.encode_gpu());
-
-        let gradient_len = 32 * data.fill_data.gradient.len() as u64;
-        let gradient = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Gradient"),
-            mapped_at_creation: false,
-            size: if gradient_len > 0 { gradient_len } else { 32 },
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
-        });
-        self.queue
-            .write_buffer(&gradient, 0, &data.fill_data.gradient.encode_gpu());
-
-        let vertex_len = 32 * data.vertex.len() as u64;
-        let vertex = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Vertex"),
-            mapped_at_creation: false,
-            size: if vertex_len > 0 { vertex_len } else { 16 },
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
-        });
-        // Encode vertex data with UV padding (0, 0) for non-texture renders
-        let mut vertex_data_with_uv = Vec::new();
+        let first_vertex = (self.frame_vertex_data.len() / 16) as u32;
+        self.frame_vertex_data.reserve(data.vertex.len() * 16);
         for coord in &data.vertex {
-            vertex_data_with_uv.extend_from_slice(&coord.0.to_ne_bytes());
-            vertex_data_with_uv.extend_from_slice(&coord.1.to_ne_bytes());
-            vertex_data_with_uv.extend_from_slice(&0.0f32.to_ne_bytes()); // u = 0
-            vertex_data_with_uv.extend_from_slice(&0.0f32.to_ne_bytes()); // v = 0
+            self.frame_vertex_data
+                .extend_from_slice(&coord.0.to_ne_bytes());
+            self.frame_vertex_data
+                .extend_from_slice(&coord.1.to_ne_bytes());
+            self.frame_vertex_data.extend_from_slice(&0.0f32.to_ne_bytes());
+            self.frame_vertex_data.extend_from_slice(&0.0f32.to_ne_bytes());
         }
-        self.queue.write_buffer(&vertex, 0, &vertex_data_with_uv);
 
-        // Use provided texture view or create default
-        let final_texture_view =
-            texture_view.unwrap_or_else(|| self.default_texture.create_view(&Default::default()));
+        let uniform_bytes = data.fill_data.uniforms.encode_gpu();
+        let has_gradient = !data.fill_data.gradient.is_empty();
+        let custom_gradient = if has_gradient {
+            let gradient_len = 32 * data.fill_data.gradient.len() as u64;
+            let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Gradient"),
+                mapped_at_creation: false,
+                size: gradient_len,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+            });
+            self.queue
+                .write_buffer(&buf, 0, &data.fill_data.gradient.encode_gpu());
+            Some(buf)
+        } else {
+            None
+        };
+
+        let _ = self.next_uniform_buffer();
+        let uniform_idx = self.uniform_cursor - 1;
+        self.queue
+            .write_buffer(&self.uniform_pool[uniform_idx], 0, &uniform_bytes);
+
+        let gradient_ref = custom_gradient
+            .as_ref()
+            .unwrap_or(&self.default_gradient_buffer);
+        let tex_view_ref = texture_view
+            .as_ref()
+            .unwrap_or(&self.default_texture_view);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &self.pipeline.get_bind_group_layout(0),
+            layout: &self.bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &uniforms,
+                        buffer: &self.uniform_pool[uniform_idx],
                         offset: 0,
                         size: None,
                     }),
@@ -636,7 +818,7 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &gradient,
+                        buffer: gradient_ref,
                         offset: 0,
                         size: None,
                     }),
@@ -647,16 +829,17 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&final_texture_view),
+                    resource: wgpu::BindingResource::TextureView(tex_view_ref),
                 },
             ],
         });
 
         self.commands.push(RenderCommand {
-            vertex,
+            first_vertex,
             bind_group,
             length: data.length,
-        })
+            is_clear: false,
+        });
     }
 
     pub fn create_fill_data(&self, render_state: &RenderState) -> FillData {
@@ -896,6 +1079,30 @@ impl Renderer {
     }
 
     pub fn render_rect(&mut self, rect: Rect, render_state: &RenderState) {
+        if self.clip_path.is_none()
+            && render_state.transform == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+            && render_state.global_alpha >= 1.0
+            && render_state.composite_operation == CompositeOperation::SourceOver
+            && render_state.shadow_blur == 0.0
+            && rect.start.x <= 0.0
+            && rect.start.y <= 0.0
+            && rect.end.x >= self.dimensions.width as f64
+            && rect.end.y >= self.dimensions.height as f64
+            && let FillStyle::Color { r, g, b, a } = render_state.fill_style
+            && a >= 1.0
+        {
+            self.commands.clear();
+            self.frame_vertex_data.clear();
+            self.uniform_cursor = 0;
+            self.pending_clear_color = Some(wgpu::Color {
+                r: r as f64,
+                g: g as f64,
+                b: b as f64,
+                a: 1.0,
+            });
+            return;
+        }
+
         let fill_data = self.create_fill_data(render_state);
 
         // Check if we need a texture for pattern fill style
@@ -1517,7 +1724,169 @@ impl Renderer {
         };
 
         self.create_image_render_command(
-            vertex_data_with_uv,
+            &vertex_data_with_uv,
+            fill_data,
+            vertex_positions.len() as u32,
+            texture_view,
+        );
+    }
+
+    /// Upload a rasterized text bitmap into the bounded GPU text cache and return its metadata.
+    pub fn insert_text_texture(
+        &mut self,
+        key: crate::text::TextCacheKey,
+        rendered: &crate::text::RenderedText,
+    ) {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Cached Text Texture"),
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            mip_level_count: 1,
+            sample_count: 1,
+            size: wgpu::Extent3d {
+                depth_or_array_layers: 1,
+                height: rendered.height,
+                width: rendered.width,
+            },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &rendered.bitmap,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * rendered.width),
+                rows_per_image: Some(rendered.height),
+            },
+            wgpu::Extent3d {
+                width: rendered.width,
+                height: rendered.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = texture.create_view(&Default::default());
+        self.text_texture_cache.put(
+            key,
+            CachedTextGpu {
+                texture,
+                view,
+                width: rendered.width,
+                height: rendered.height,
+                baseline_y: rendered.baseline_y,
+                x_offset: rendered.x_offset,
+                ascent: rendered.ascent,
+                descent: rendered.descent,
+                advance_width: rendered.advance_width,
+            },
+        );
+    }
+
+    /// Draw a cached GPU text texture at the given destination rectangle.
+    pub fn render_cached_text(
+        &mut self,
+        key: &crate::text::TextCacheKey,
+        dx: f64,
+        dy: f64,
+        d_width: f64,
+        d_height: f64,
+        render_state: &RenderState,
+    ) {
+        let Some(cached) = self.text_texture_cache.get(key) else {
+            return;
+        };
+        let texture_view = cached.view.clone();
+        self.render_quad_with_view(
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            dx,
+            dy,
+            d_width,
+            d_height,
+            render_state,
+            texture_view,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_quad_with_view(
+        &mut self,
+        u_start: f32,
+        v_start: f32,
+        u_end: f32,
+        v_end: f32,
+        dx: f64,
+        dy: f64,
+        d_width: f64,
+        d_height: f64,
+        render_state: &RenderState,
+        texture_view: wgpu::TextureView,
+    ) {
+        let top_left = transform_point(&Point { x: dx, y: dy }, &render_state.transform);
+        let top_right = transform_point(
+            &Point {
+                x: dx + d_width,
+                y: dy,
+            },
+            &render_state.transform,
+        );
+        let bottom_right = transform_point(
+            &Point {
+                x: dx + d_width,
+                y: dy + d_height,
+            },
+            &render_state.transform,
+        );
+        let bottom_left = transform_point(
+            &Point {
+                x: dx,
+                y: dy + d_height,
+            },
+            &render_state.transform,
+        );
+
+        let tl = translate_coords(&top_left, &self.dimensions);
+        let tr = translate_coords(&top_right, &self.dimensions);
+        let br = translate_coords(&bottom_right, &self.dimensions);
+        let bl = translate_coords(&bottom_left, &self.dimensions);
+
+        let (tl_v, bl_v, tr_v, br_v) = if self.flip_v_next {
+            (v_end, v_start, v_end, v_start)
+        } else {
+            (v_start, v_end, v_start, v_end)
+        };
+        self.flip_v_next = false;
+        let tl_uv = (u_start, tl_v);
+        let bl_uv = (u_start, bl_v);
+        let tr_uv = (u_end, tr_v);
+        let br_uv = (u_end, br_v);
+
+        let vertex_positions = [tl, bl, tr, bl, br, tr];
+        let uvs = [tl_uv, bl_uv, tr_uv, bl_uv, br_uv, tr_uv];
+
+        let mut vertex_data_with_uv = Vec::with_capacity(6 * 16);
+        for (i, pos) in vertex_positions.iter().enumerate() {
+            vertex_data_with_uv.extend_from_slice(&pos.0.to_ne_bytes());
+            vertex_data_with_uv.extend_from_slice(&pos.1.to_ne_bytes());
+            vertex_data_with_uv.extend_from_slice(&uvs[i].0.to_ne_bytes());
+            vertex_data_with_uv.extend_from_slice(&uvs[i].1.to_ne_bytes());
+        }
+
+        let fill_data = FillData {
+            uniforms: create_image_uniforms(render_state),
+            gradient: vec![],
+        };
+
+        self.create_image_render_command(
+            &vertex_data_with_uv,
             fill_data,
             vertex_positions.len() as u32,
             texture_view,
@@ -1527,43 +1896,28 @@ impl Renderer {
     /// Create a render command specifically for images with UV coordinates
     fn create_image_render_command(
         &mut self,
-        vertex_data: Vec<u8>,
+        vertex_data: &[u8],
         fill_data: FillData,
         length: u32,
         texture_view: wgpu::TextureView,
     ) {
-        let uniforms = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Uniforms"),
-            mapped_at_creation: false,
-            size: 192,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM,
-        });
+        let first_vertex = (self.frame_vertex_data.len() / 16) as u32;
+        self.frame_vertex_data.extend_from_slice(vertex_data);
+
+        let uniform_bytes = fill_data.uniforms.encode_gpu();
+        let _ = self.next_uniform_buffer();
+        let uniform_idx = self.uniform_cursor - 1;
         self.queue
-            .write_buffer(&uniforms, 0, &fill_data.uniforms.encode_gpu());
-
-        let gradient = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Gradient"),
-            mapped_at_creation: false,
-            size: 32,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
-        });
-
-        let vertex = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Vertex"),
-            mapped_at_creation: false,
-            size: vertex_data.len() as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
-        });
-        self.queue.write_buffer(&vertex, 0, &vertex_data);
+            .write_buffer(&self.uniform_pool[uniform_idx], 0, &uniform_bytes);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &self.pipeline.get_bind_group_layout(0),
+            layout: &self.bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &uniforms,
+                        buffer: &self.uniform_pool[uniform_idx],
                         offset: 0,
                         size: None,
                     }),
@@ -1571,7 +1925,7 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &gradient,
+                        buffer: &self.default_gradient_buffer,
                         offset: 0,
                         size: None,
                     }),
@@ -1588,9 +1942,10 @@ impl Renderer {
         });
 
         self.commands.push(RenderCommand {
-            vertex,
+            first_vertex,
             bind_group,
             length,
+            is_clear: false,
         });
     }
 

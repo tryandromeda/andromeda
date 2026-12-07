@@ -11,7 +11,7 @@ hotpath = ["hotpath/hotpath"]
 [dependencies]
 andromeda-core.workspace = true
 nova_vm = { workspace = true, features = ["typescript"] }
-andromeda-extension-io.workspace = true
+andromeda-ext-io.workspace = true
 base64-simd.workspace = true
 hotpath.workspace = true
 rusqlite.workspace = true

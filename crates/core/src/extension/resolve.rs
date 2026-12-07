@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, hash_map::Entry};
 
-use crate::{Extension, ExtensionSet, RuntimeError, RuntimeResult};
+use crate::{Extension, ExtensionModuleKind, ExtensionSet, RuntimeError, RuntimeResult};
 
 pub(crate) fn resolve(mut extensions: Vec<Extension>) -> RuntimeResult<ExtensionSet> {
     let mut ids = HashMap::new();
@@ -19,15 +19,12 @@ pub(crate) fn resolve(mut extensions: Vec<Extension>) -> RuntimeResult<Extension
     }
 
     let mut modules = HashMap::new();
+    let mut native_providers = HashMap::new();
     for extension in &extensions {
         for module in extension.modules {
-            match modules.entry(module.specifier) {
-                Entry::Vacant(entry) => {
-                    entry.insert((extension.id, module.source));
-                }
-                Entry::Occupied(entry) => {
-                    let &(provider, source) = entry.get();
-                    if source != module.source {
+            match module.kind {
+                ExtensionModuleKind::Source(source) => {
+                    if let Some(&provider) = native_providers.get(module.specifier) {
                         return RuntimeError::extension_error(
                             extension.id,
                             format!(
@@ -37,6 +34,47 @@ pub(crate) fn resolve(mut extensions: Vec<Extension>) -> RuntimeResult<Extension
                         )
                         .into_result();
                     }
+                    match modules.entry(module.specifier) {
+                        Entry::Vacant(entry) => {
+                            entry.insert((extension.id, source));
+                        }
+                        Entry::Occupied(entry) => {
+                            let &(provider, existing_source) = entry.get();
+                            if existing_source != source {
+                                return RuntimeError::extension_error(
+                                    extension.id,
+                                    format!(
+                                        "Module '{}' conflicts with the provider '{}'",
+                                        module.specifier, provider,
+                                    ),
+                                )
+                                .into_result();
+                            }
+                        }
+                    }
+                }
+                ExtensionModuleKind::Native(_) => {
+                    if let Some(&(provider, _)) = modules.get(module.specifier) {
+                        return RuntimeError::extension_error(
+                            extension.id,
+                            format!(
+                                "Module '{}' conflicts with the provider '{}'",
+                                module.specifier, provider,
+                            ),
+                        )
+                        .into_result();
+                    }
+                    if let Some(&provider) = native_providers.get(module.specifier) {
+                        return RuntimeError::extension_error(
+                            extension.id,
+                            format!(
+                                "Module '{}' conflicts with the provider '{}'",
+                                module.specifier, provider,
+                            ),
+                        )
+                        .into_result();
+                    }
+                    native_providers.insert(module.specifier, extension.id);
                 }
             }
         }

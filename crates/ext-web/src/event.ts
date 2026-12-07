@@ -391,6 +391,8 @@ function setEventTargetData(target: any): void {
   target[eventTargetData] = getDefaultTargetData();
 }
 
+__andromeda__.internal_initialize_event_target = setEventTargetData;
+
 function getDefaultTargetData(): EventTargetData {
   return {
     assignedSlot: false,

@@ -3,6 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 declare namespace __andromeda__ {
+  export function internal_is_native_object(value: unknown): boolean;
+  export function internal_initialize_event_target(target: object): void;
+  export function internal_blob_snapshot(value: unknown): string | undefined;
+  export function internal_blob_restore(snapshot: string): Blob | File;
   /**
    * The `internal_text_encode` function encodes a string into a byte sequence.
    */

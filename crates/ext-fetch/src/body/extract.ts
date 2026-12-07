@@ -5,6 +5,14 @@
 // Get InnerBody from globalThis (loaded from inner_body.ts)
 // deno-lint-ignore no-explicit-any
 const InnerBody = (globalThis as any).InnerBody;
+const formDataApply = Reflect.apply;
+const formDataEntries = FormData.prototype.entries;
+const formDataIteratorNext = Object.getPrototypeOf(
+  formDataApply(formDataEntries, new FormData(), []),
+).next;
+const formDataFileName = Object.getOwnPropertyDescriptor(File.prototype, "name")!.get!;
+const formDataBlobType = Object.getOwnPropertyDescriptor(Blob.prototype, "type")!.get!;
+const formDataBlobBytes = (Blob.prototype as any)._bytes;
 
 /**
  * Valid body init types according to the Fetch specification.
@@ -132,7 +140,11 @@ function encodeFormData(formData: FormData, boundary: string): Uint8Array {
   const encoder = new TextEncoder();
   const parts: Uint8Array[] = [];
 
-  for (const [name, value] of formData.entries()) {
+  const iterator = formDataApply(formDataEntries, formData, []);
+  while (true) {
+    const step = formDataApply(formDataIteratorNext, iterator, []);
+    if (step.done) break;
+    const [name, value] = step.value;
     // Add boundary
     parts.push(encoder.encode(`--${boundary}\r\n`));
 
@@ -141,49 +153,28 @@ function encodeFormData(formData: FormData, boundary: string): Uint8Array {
       parts.push(
         encoder.encode(
           `Content-Disposition: form-data; name="${
-            escapeQuotes(name)
+            escapeMultipartHeader(normalizeFormLineEndings(name))
           }"\r\n\r\n`,
         ),
       );
-      parts.push(encoder.encode(value));
+      parts.push(encoder.encode(normalizeFormLineEndings(value)));
       parts.push(encoder.encode("\r\n"));
     } else {
       // File field
-      const filename = value.name || "blob";
-      const contentType = value.type || "application/octet-stream";
+      const filename = formDataApply(formDataFileName, value, []);
+      const contentType = formDataApply(formDataBlobType, value, []) ||
+        "application/octet-stream";
 
       parts.push(
         encoder.encode(
           `Content-Disposition: form-data; name="${
-            escapeQuotes(name)
-          }"; filename="${escapeQuotes(filename)}"\r\n`,
+            escapeMultipartHeader(normalizeFormLineEndings(name))
+          }"; filename="${escapeMultipartHeader(filename)}"\r\n`,
         ),
       );
       parts.push(encoder.encode(`Content-Type: ${contentType}\r\n\r\n`));
 
-      // Read the Blob/File bytes synchronously (comma-separated byte values)
-      const blobId = (value as any)._blobId;
-      if (blobId === undefined || blobId === null) {
-        throw new TypeError(
-          "Cannot encode FormData entry: file has no readable blob id",
-        );
-      }
-      const data = (globalThis as any).__andromeda__.internal_blob_stream(
-        blobId,
-      );
-      // null/undefined means an invalid blob id ("" is a legitimately empty file)
-      if (data === undefined || data === null) {
-        throw new TypeError(
-          "Cannot encode FormData entry: blob data unavailable",
-        );
-      }
-      const fileBytes = data === "" ?
-        new Uint8Array(0) :
-        new Uint8Array(
-          data.split(",")
-            .map((b: string) => parseInt(b, 10))
-            .filter((b: number) => !isNaN(b)),
-        );
+      const fileBytes: Uint8Array = formDataApply(formDataBlobBytes, value, []);
       parts.push(fileBytes);
       parts.push(encoder.encode("\r\n"));
     }
@@ -204,11 +195,12 @@ function encodeFormData(formData: FormData, boundary: string): Uint8Array {
   return result;
 }
 
-/**
- * Escapes quotes in a string for use in HTTP headers.
- */
-function escapeQuotes(str: string): string {
-  return str.replace(/"/g, '\\"');
+function normalizeFormLineEndings(value: string): string {
+  return value.replace(/\r\n|\r|\n/g, "\r\n");
+}
+
+function escapeMultipartHeader(value: string): string {
+  return value.replace(/\r/g, "%0D").replace(/\n/g, "%0A").replace(/"/g, "%22");
 }
 
 /**

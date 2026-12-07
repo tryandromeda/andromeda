@@ -1,4 +1,5 @@
 // deno-lint-ignore-file no-explicit-any
+import { Database } from "andromeda:sqlite";
 
 const db = new Database(":memory:");
 
@@ -9,7 +10,7 @@ db.exec(`
         age INTEGER,
         email TEXT
     );
-    
+
     CREATE TABLE products (
         id INTEGER PRIMARY KEY,
         name TEXT,

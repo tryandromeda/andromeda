@@ -37,12 +37,29 @@ pub struct TextRenderer {
 
 /// Cache key for rendered text
 #[derive(Hash, Eq, PartialEq, Clone)]
-struct TextCacheKey {
-    text: String,
-    font_descriptor: FontDescriptor,
-    color: [u8; 4],
-    letter_spacing_bits: u32,
-    word_spacing_bits: u32,
+pub struct TextCacheKey {
+    pub text: String,
+    pub font_descriptor: FontDescriptor,
+    pub color: [u8; 4],
+    pub letter_spacing_bits: u32,
+    pub word_spacing_bits: u32,
+}
+
+impl TextCacheKey {
+    pub fn new(
+        text: &str,
+        font_descriptor: &FontDescriptor,
+        color: [u8; 4],
+        spacing: ShapingParams,
+    ) -> Self {
+        Self {
+            text: text.to_string(),
+            font_descriptor: font_descriptor.clone(),
+            color,
+            letter_spacing_bits: spacing.letter_spacing_px.to_bits(),
+            word_spacing_bits: spacing.word_spacing_px.to_bits(),
+        }
+    }
 }
 
 /// Cached texture data for rendered text

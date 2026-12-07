@@ -450,9 +450,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
 #[derive(Debug)]
 pub struct RenderCommand {
-    pub vertex: wgpu::Buffer,
+    pub first_vertex: u32,
     pub bind_group: wgpu::BindGroup,
     pub length: u32,
+    pub is_clear: bool,
 }
 
 #[derive(Debug)]

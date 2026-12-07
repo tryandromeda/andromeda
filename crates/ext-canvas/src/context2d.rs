@@ -496,8 +496,11 @@ pub fn internal_canvas_clear_rect<'gc>(
             },
         };
 
-        // TODO Implement proper clear operation in renderer
-        // For now, render a transparent rectangle
+        let transform = res
+            .canvases
+            .get(rid)
+            .map(|c| c.transform)
+            .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
         renderer.render_rect(
             clear_rect,
             &RenderState {
@@ -508,7 +511,7 @@ pub fn internal_canvas_clear_rect<'gc>(
                     a: 0.0,
                 },
                 global_alpha: 1.0,
-                transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                transform,
                 line_cap: LineCap::default(),
                 line_join: LineJoin::default(),
                 miter_limit: 10.0,
@@ -521,10 +524,13 @@ pub fn internal_canvas_clear_rect<'gc>(
                 },
                 shadow_offset_x: 0.0,
                 shadow_offset_y: 0.0,
-                composite_operation: CompositeOperation::default(),
+                composite_operation: CompositeOperation::Copy,
                 clip_path: None,
             },
         );
+        if let Some(cmd) = renderer.commands.last_mut() {
+            cmd.is_clear = true;
+        }
     } else {
         // Fallback to command buffering if no renderer
         let mut data = res.canvases.get_mut(rid).unwrap();

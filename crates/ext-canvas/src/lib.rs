@@ -5,6 +5,7 @@
 pub mod context2d;
 pub mod fill_style;
 pub mod font_system;
+pub mod native_ctx;
 pub mod path2d;
 pub mod renderer;
 pub mod state;
@@ -238,7 +239,13 @@ struct CanvasResources<'gc> {
     images: ResourceTable<ImageData>,
     renderers: ResourceTable<renderer::Renderer>,
     fill_styles: ResourceTable<FillStyle>,
-    next_texture_id: u32,
+    text_renderer: Option<text::TextRenderer>,
+}
+
+impl CanvasResources<'_> {
+    fn text_renderer(&mut self) -> &mut text::TextRenderer {
+        self.text_renderer.get_or_insert_with(text::TextRenderer::new)
+    }
 }
 
 /// Stored image dimensions and pixel data
@@ -963,6 +970,18 @@ impl CanvasExt {
                     false,
                 ),
                 ExtensionOp::new("internal_canvas_clip", Self::internal_canvas_clip, 2, false),
+                ExtensionOp::new(
+                    "internal_canvas_create_context",
+                    native_ctx::internal_canvas_create_context,
+                    2,
+                    false,
+                ),
+                ExtensionOp::new(
+                    "internal_canvas_install_native_ctx",
+                    native_ctx::internal_canvas_install_native_ctx,
+                    1,
+                    false,
+                ),
             ],
             storage: Some(Box::new(|storage: &mut OpsStorage| {
                 storage.insert(CanvasResources {
@@ -971,7 +990,7 @@ impl CanvasExt {
                     images: ResourceTable::new(),
                     renderers: ResourceTable::new(),
                     fill_styles: ResourceTable::new(),
-                    next_texture_id: 1000, // Start from 1000 to avoid conflict with regular image RIDs
+                    text_renderer: None,
                 });
             })),
             files: vec![include_str!("./mod.ts"), include_str!("./image.ts")],
@@ -4841,14 +4860,18 @@ impl CanvasExt {
             ) as f32,
         };
 
-        let mut font_manager = font_system::FontManager::new();
+        let measured = {
+            let host_data = agent
+                .get_host_data()
+                .downcast_ref::<ExtensionHostData>()
+                .unwrap();
+            let mut storage = host_data.storage.borrow_mut();
+            let res: &mut CanvasResources = storage.get_mut().unwrap();
+            let font_manager = res.text_renderer().font_manager_mut();
+            text_metrics::TextMetrics::measure(text, font_manager, &font_descriptor, spacing)
+        };
 
-        let metrics = match text_metrics::TextMetrics::measure(
-            text,
-            &mut font_manager,
-            &font_descriptor,
-            spacing,
-        ) {
+        let metrics = match measured {
             Ok(metrics) => metrics,
             Err(_) => {
                 // Return default metrics on measurement error
@@ -4938,8 +4961,6 @@ impl CanvasExt {
                 ) as f32,
             };
 
-            let mut text_renderer = text::TextRenderer::new();
-
             let color = match &canvas.fill_style {
                 FillStyle::Color { r, g, b, a } => [
                     (r * 255.0) as u8,
@@ -4950,70 +4971,87 @@ impl CanvasExt {
                 _ => [0, 0, 0, 255],
             };
 
-            let rendered = match text_renderer.render_text_to_bitmap(
-                &text,
-                &font_descriptor,
-                color,
-                spacing,
-            ) {
-                Ok(result) => result,
-                Err(_) => return Ok(Value::Undefined),
+            let render_state = renderer::RenderState {
+                fill_style: canvas.fill_style.clone(),
+                global_alpha: canvas.global_alpha,
+                transform: canvas.transform,
+                line_cap: canvas.line_cap,
+                line_join: canvas.line_join,
+                miter_limit: canvas.miter_limit,
+                shadow_blur: canvas.shadow_blur,
+                shadow_color: canvas.shadow_color.clone(),
+                shadow_offset_x: canvas.shadow_offset_x,
+                shadow_offset_y: canvas.shadow_offset_y,
+                composite_operation: canvas.composite_operation,
+                clip_path: None,
             };
+            let text_baseline = canvas.text_baseline;
+            let text_align = canvas.text_align;
+            let direction = canvas.direction;
+            drop(canvas);
 
-            if rendered.width == 0 || rendered.height == 0 {
-                return Ok(Value::Undefined); // Nothing to render
-            }
+            let cache_key = text::TextCacheKey::new(&text, &font_descriptor, color, spacing);
+            let cached_metrics = res
+                .renderers
+                .get_mut(rid)
+                .and_then(|mut r| {
+                    r.text_texture_cache.get(&cache_key).map(|c| {
+                        (
+                            c.width,
+                            c.height,
+                            c.baseline_y,
+                            c.x_offset,
+                            c.ascent,
+                            c.descent,
+                            c.advance_width,
+                        )
+                    })
+                });
 
-            // Upload bitmap as texture and render it
-            if let Some(mut renderer) = res.renderers.get_mut(rid) {
-                // Generate a unique texture ID for this text
-                let texture_id = res.next_texture_id;
-                res.next_texture_id += 1;
-
-                // Upload bitmap to GPU
-                renderer.load_image_texture(
-                    texture_id,
-                    &rendered.bitmap,
-                    rendered.width,
-                    rendered.height,
-                );
-
-                // Create render state from canvas
-                let render_state = renderer::RenderState {
-                    fill_style: canvas.fill_style.clone(),
-                    global_alpha: canvas.global_alpha,
-                    transform: canvas.transform,
-                    line_cap: canvas.line_cap,
-                    line_join: canvas.line_join,
-                    miter_limit: canvas.miter_limit,
-                    shadow_blur: canvas.shadow_blur,
-                    shadow_color: canvas.shadow_color.clone(),
-                    shadow_offset_x: canvas.shadow_offset_x,
-                    shadow_offset_y: canvas.shadow_offset_y,
-                    composite_operation: canvas.composite_operation,
-                    clip_path: None,
+            let (width, height, baseline_y, x_offset, ascent, descent, advance_width) =
+                if let Some(m) = cached_metrics {
+                    m
+                } else {
+                    let rendered = match res.text_renderer().render_text_to_bitmap(
+                        &text,
+                        &font_descriptor,
+                        color,
+                        spacing,
+                    ) {
+                        Ok(result) => result,
+                        Err(_) => return Ok(Value::Undefined),
+                    };
+                    if rendered.width == 0 || rendered.height == 0 {
+                        return Ok(Value::Undefined);
+                    }
+                    let m = (
+                        rendered.width,
+                        rendered.height,
+                        rendered.baseline_y,
+                        rendered.x_offset,
+                        rendered.ascent,
+                        rendered.descent,
+                        rendered.advance_width,
+                    );
+                    if let Some(mut renderer) = res.renderers.get_mut(rid) {
+                        renderer.insert_text_texture(cache_key.clone(), &rendered);
+                    }
+                    m
                 };
 
-                let target_baseline_y =
-                    baseline_target_y(&canvas.text_baseline, y, rendered.ascent, rendered.descent);
-                let align_offset = calculate_alignment_offset(
-                    &canvas.text_align,
-                    &canvas.direction,
-                    rendered.advance_width as f64,
-                );
-                let draw_x = x + align_offset - rendered.x_offset as f64;
-                let draw_y = target_baseline_y - rendered.baseline_y as f64;
+            if let Some(mut renderer) = res.renderers.get_mut(rid) {
+                let target_baseline_y = baseline_target_y(&text_baseline, y, ascent, descent);
+                let align_offset =
+                    calculate_alignment_offset(&text_align, &direction, advance_width as f64);
+                let draw_x = x + align_offset - x_offset as f64;
+                let draw_y = target_baseline_y - baseline_y as f64;
 
-                renderer.render_image(
-                    texture_id,
-                    0.0,
-                    0.0,
-                    rendered.width as f64,
-                    rendered.height as f64,
+                renderer.render_cached_text(
+                    &cache_key,
                     draw_x,
                     draw_y,
-                    rendered.width as f64,
-                    rendered.height as f64,
+                    width as f64,
+                    height as f64,
                     &render_state,
                 );
             }
@@ -5083,10 +5121,6 @@ impl CanvasExt {
                 ) as f32,
             };
 
-            // TODO Stroke text path tessellation; for now
-            // the stroke colour is filled at the path outline.
-            let mut text_renderer = text::TextRenderer::new();
-
             let color = match &canvas.stroke_style {
                 FillStyle::Color { r, g, b, a } => [
                     (r * 255.0) as u8,
@@ -5097,66 +5131,87 @@ impl CanvasExt {
                 _ => [0, 0, 0, 255],
             };
 
-            let rendered = match text_renderer.render_text_to_bitmap(
-                &text,
-                &font_descriptor,
-                color,
-                spacing,
-            ) {
-                Ok(result) => result,
-                Err(_) => return Ok(Value::Undefined),
+            let render_state = renderer::RenderState {
+                fill_style: canvas.stroke_style.clone(),
+                global_alpha: canvas.global_alpha,
+                transform: canvas.transform,
+                line_cap: canvas.line_cap,
+                line_join: canvas.line_join,
+                miter_limit: canvas.miter_limit,
+                shadow_blur: canvas.shadow_blur,
+                shadow_color: canvas.shadow_color.clone(),
+                shadow_offset_x: canvas.shadow_offset_x,
+                shadow_offset_y: canvas.shadow_offset_y,
+                composite_operation: canvas.composite_operation,
+                clip_path: None,
             };
+            let text_baseline = canvas.text_baseline;
+            let text_align = canvas.text_align;
+            let direction = canvas.direction;
+            drop(canvas);
 
-            if rendered.width == 0 || rendered.height == 0 {
-                return Ok(Value::Undefined);
-            }
+            let cache_key = text::TextCacheKey::new(&text, &font_descriptor, color, spacing);
+            let cached_metrics = res
+                .renderers
+                .get_mut(rid)
+                .and_then(|mut r| {
+                    r.text_texture_cache.get(&cache_key).map(|c| {
+                        (
+                            c.width,
+                            c.height,
+                            c.baseline_y,
+                            c.x_offset,
+                            c.ascent,
+                            c.descent,
+                            c.advance_width,
+                        )
+                    })
+                });
 
-            if let Some(mut renderer) = res.renderers.get_mut(rid) {
-                let texture_id = res.next_texture_id;
-                res.next_texture_id += 1;
-
-                renderer.load_image_texture(
-                    texture_id,
-                    &rendered.bitmap,
-                    rendered.width,
-                    rendered.height,
-                );
-
-                let render_state = renderer::RenderState {
-                    fill_style: canvas.stroke_style.clone(), // Use stroke style for stroked text
-                    global_alpha: canvas.global_alpha,
-                    transform: canvas.transform,
-                    line_cap: canvas.line_cap,
-                    line_join: canvas.line_join,
-                    miter_limit: canvas.miter_limit,
-                    shadow_blur: canvas.shadow_blur,
-                    shadow_color: canvas.shadow_color.clone(),
-                    shadow_offset_x: canvas.shadow_offset_x,
-                    shadow_offset_y: canvas.shadow_offset_y,
-                    composite_operation: canvas.composite_operation,
-                    clip_path: None,
+            let (width, height, baseline_y, x_offset, ascent, descent, advance_width) =
+                if let Some(m) = cached_metrics {
+                    m
+                } else {
+                    let rendered = match res.text_renderer().render_text_to_bitmap(
+                        &text,
+                        &font_descriptor,
+                        color,
+                        spacing,
+                    ) {
+                        Ok(result) => result,
+                        Err(_) => return Ok(Value::Undefined),
+                    };
+                    if rendered.width == 0 || rendered.height == 0 {
+                        return Ok(Value::Undefined);
+                    }
+                    let m = (
+                        rendered.width,
+                        rendered.height,
+                        rendered.baseline_y,
+                        rendered.x_offset,
+                        rendered.ascent,
+                        rendered.descent,
+                        rendered.advance_width,
+                    );
+                    if let Some(mut renderer) = res.renderers.get_mut(rid) {
+                        renderer.insert_text_texture(cache_key.clone(), &rendered);
+                    }
+                    m
                 };
 
-                let target_baseline_y =
-                    baseline_target_y(&canvas.text_baseline, y, rendered.ascent, rendered.descent);
-                let align_offset = calculate_alignment_offset(
-                    &canvas.text_align,
-                    &canvas.direction,
-                    rendered.advance_width as f64,
-                );
-                let draw_x = x + align_offset - rendered.x_offset as f64;
-                let draw_y = target_baseline_y - rendered.baseline_y as f64;
+            if let Some(mut renderer) = res.renderers.get_mut(rid) {
+                let target_baseline_y = baseline_target_y(&text_baseline, y, ascent, descent);
+                let align_offset =
+                    calculate_alignment_offset(&text_align, &direction, advance_width as f64);
+                let draw_x = x + align_offset - x_offset as f64;
+                let draw_y = target_baseline_y - baseline_y as f64;
 
-                renderer.render_image(
-                    texture_id,
-                    0.0,
-                    0.0,
-                    rendered.width as f64,
-                    rendered.height as f64,
+                renderer.render_cached_text(
+                    &cache_key,
                     draw_x,
                     draw_y,
-                    rendered.width as f64,
-                    rendered.height as f64,
+                    width as f64,
+                    height as f64,
                     &render_state,
                 );
             }

@@ -205,9 +205,9 @@ impl VirtualFsExt {
                     ExtensionModule::new("andromeda:fs", include_str!("./virtualfs.ts")),
                     ExtensionModule::new(
                         "andromeda-internal:filesystem",
-                        andromeda_extension_io::FILESYSTEM_SOURCE,
+                        andromeda_ext_io::FILESYSTEM_SOURCE,
                     ),
-                    andromeda_extension_io::IO_MODULE,
+                    andromeda_ext_io::IO_MODULE,
                 ]
             },
             id: "andromeda:virtualfs",

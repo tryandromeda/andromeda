@@ -7,11 +7,11 @@ repository.workspace = true
 
 [dependencies]
 andromeda-core.workspace = true
+andromeda-ext-io.workspace = true
+andromeda-native.workspace = true
 nova_vm = { workspace = true, features = ["typescript"] }
-andromeda-extension-io.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

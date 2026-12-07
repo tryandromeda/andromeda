@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleDetection": "force",
+    "moduleResolution": "Bundler",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "jsx": "react-jsx"
+  },
+  "include": [
+    "types/global.d.ts",
+    "types/internals.d.ts",
+    "crates/**/*.ts",
+    "examples/**/*.ts",
+    "examples/**/*.tsx",
+    "tests/**/*.ts"
+  ]
+}
