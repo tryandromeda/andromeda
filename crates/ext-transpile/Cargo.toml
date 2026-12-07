@@ -1,0 +1,20 @@
+[package]
+name = "andromeda-ext-transpile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+hotpath = ["hotpath/hotpath"]
+
+[dependencies]
+andromeda-core.workspace = true
+nova_vm = { workspace = true, features = ["typescript"] }
+hotpath.workspace = true
+oxc_allocator.workspace = true
+oxc_codegen.workspace = true
+oxc_parser.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+oxc_transformer.workspace = true

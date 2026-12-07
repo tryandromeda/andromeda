@@ -18,6 +18,7 @@
 /// <reference path="../crates/ext-streams/src/ops.d.ts" />
 /// <reference path="../crates/ext-time/src/ops.d.ts" />
 /// <reference path="../crates/ext-tls/src/tls.ops.d.ts" />
+/// <reference path="../crates/ext-transpile/src/transpile.ops.d.ts" />
 /// <reference path="../crates/ext-tty/src/tty.ops.d.ts" />
 /// <reference path="../crates/ext-url/src/ops.d.ts" />
 /// <reference path="../crates/ext-virtualfs/src/virtualfs.ops.d.ts" />

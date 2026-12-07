@@ -29,6 +29,7 @@ andromeda-ext-sqlite = { version = "0.2.0", path = "crates/ext-sqlite" }
 andromeda-ext-streams = { version = "0.2.0", path = "crates/ext-streams" }
 andromeda-ext-time = { version = "0.2.0", path = "crates/ext-time" }
 andromeda-ext-tls = { version = "0.2.0", path = "crates/ext-tls" }
+andromeda-ext-transpile = { version = "0.2.0", path = "crates/ext-transpile" }
 andromeda-ext-tty = { version = "0.2.0", path = "crates/ext-tty" }
 andromeda-ext-url = { version = "0.2.0", path = "crates/ext-url" }
 andromeda-ext-virtualfs = { version = "0.2.0", path = "crates/ext-virtualfs" }
@@ -64,10 +65,13 @@ nu-ansi-term = "0.50.3"
 owo-colors = "4.3.0"
 oxc_ast = "0.124.0"
 oxc_allocator = "0.124.0"
+oxc_codegen = "0.124.0"
 oxc_diagnostics = "0.124.0"
 oxc-miette = "2.7.1"
 oxc_parser = "0.124.0"
+oxc_semantic = "0.124.0"
 oxc_span = "0.124.0"
+oxc_transformer = "0.124.0"
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "ecdh", "pkcs8", "std"] }
 rand = "0.10.1"
 reedline = "0.48.0"

@@ -63,6 +63,8 @@ fn build_extensions(args: Vec<String>, reload: bool, include_window: bool) -> Ve
             jsx_import_source: None,
         }),
         TtyExt::new_extension(),
+        #[cfg(feature = "transpile")]
+        andromeda_ext_transpile::TranspileExt::new_extension(),
         FfiExt::new_extension(),
         #[cfg(feature = "serve")]
         andromeda_ext_http::ServeExt::new_extension(),
