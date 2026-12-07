@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 use andromeda_core::{Extension, ExtensionHostData, ExtensionModule, ExtensionOp, RuntimeResult};
 use andromeda_native::{
@@ -104,6 +104,8 @@ fn bridge(
     call(agent, callback, Value::Undefined, args, gc)
 }
 
+static CACHE_DB_INIT_LOCK: Mutex<()> = Mutex::new(());
+
 fn database<T>(
     agent: &Agent,
     operation: impl FnOnce(&mut Connection) -> Result<T, JsError>,
@@ -113,6 +115,7 @@ fn database<T>(
         .downcast_ref::<ExtensionHostData>()
         .unwrap();
     if host.storage.borrow().get::<CacheDatabase>().is_none() {
+        let _init_guard = CACHE_DB_INIT_LOCK.lock().unwrap();
         let dir = andromeda_native::storage_directory()
             .map_err(|error| JsError::error(error.to_string()))?;
         std::fs::create_dir_all(&dir).map_err(|error| JsError::error(error.to_string()))?;
@@ -130,7 +133,15 @@ fn database<T>(
             CREATE INDEX IF NOT EXISTS cache_entries_v2_cache ON cache_entries_v2(cache_id);",
         )
         .map_err(sql_error)?;
-        let _ = conn.execute("ALTER TABLE cache_entries_v2 ADD COLUMN body BLOB", []);
+        let has_body: bool = {
+            let mut stmt = conn
+                .prepare("SELECT 1 FROM pragma_table_info('cache_entries_v2') WHERE name = 'body'")
+                .map_err(sql_error)?;
+            stmt.exists([]).map_err(sql_error)?
+        };
+        if !has_body {
+            let _ = conn.execute("ALTER TABLE cache_entries_v2 ADD COLUMN body BLOB", []);
+        }
         host.storage.borrow_mut().insert(CacheDatabase(conn));
     }
     let mut storage = host.storage.borrow_mut();
