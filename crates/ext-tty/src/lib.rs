@@ -348,7 +348,14 @@ pub mod tty_module {
         let scoped = obj.scope(agent, gc.nogc());
         let cols_v = Value::from(Number::from_i64(agent, columns as i64, gc.nogc())).unbind();
         let rows_v = Value::from(Number::from_i64(agent, rows as i64, gc.nogc())).unbind();
-        let _ = define_value_property(agent, scoped.get(agent).unbind(), "columns", cols_v, true, gc);
+        let _ = define_value_property(
+            agent,
+            scoped.get(agent).unbind(),
+            "columns",
+            cols_v,
+            true,
+            gc,
+        );
         let _ = define_value_property(agent, scoped.get(agent).unbind(), "rows", rows_v, true, gc);
         Ok(Value::from(scoped.get(agent)).unbind())
     }
@@ -364,28 +371,98 @@ fn init_tty_module(
         .unbind()
         .into();
     let scoped_stdin = stdin_obj.scope(agent, gc.nogc());
-    define_method(agent, scoped_stdin.get(agent).unbind(), "readLine", __nova_stdin_read_line, 0, gc)?;
-    define_method(agent, scoped_stdin.get(agent).unbind(), "read", __nova_stdin_read, 1, gc)?;
-    define_method(agent, scoped_stdin.get(agent).unbind(), "setRaw", __nova_stdin_set_raw, 2, gc)?;
-    define_method(agent, scoped_stdin.get(agent).unbind(), "isTerminal", __nova_stdin_is_terminal, 0, gc)?;
+    define_method(
+        agent,
+        scoped_stdin.get(agent).unbind(),
+        "readLine",
+        __nova_stdin_read_line,
+        0,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdin.get(agent).unbind(),
+        "read",
+        __nova_stdin_read,
+        1,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdin.get(agent).unbind(),
+        "setRaw",
+        __nova_stdin_set_raw,
+        2,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdin.get(agent).unbind(),
+        "isTerminal",
+        __nova_stdin_is_terminal,
+        0,
+        gc,
+    )?;
     exports.push(("stdin", Value::from(scoped_stdin.get(agent)).unbind()));
 
     let stdout_obj: Object<'static> = OrdinaryObject::create_empty_object(agent, gc.nogc())
         .unbind()
         .into();
     let scoped_stdout = stdout_obj.scope(agent, gc.nogc());
-    define_method(agent, scoped_stdout.get(agent).unbind(), "write", __nova_stdout_write, 1, gc)?;
-    define_method(agent, scoped_stdout.get(agent).unbind(), "writeLine", __nova_stdout_write_line, 1, gc)?;
-    define_method(agent, scoped_stdout.get(agent).unbind(), "writeSync", __nova_stdout_write_sync, 1, gc)?;
-    define_method(agent, scoped_stdout.get(agent).unbind(), "isTerminal", __nova_stdout_is_terminal, 0, gc)?;
+    define_method(
+        agent,
+        scoped_stdout.get(agent).unbind(),
+        "write",
+        __nova_stdout_write,
+        1,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdout.get(agent).unbind(),
+        "writeLine",
+        __nova_stdout_write_line,
+        1,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdout.get(agent).unbind(),
+        "writeSync",
+        __nova_stdout_write_sync,
+        1,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdout.get(agent).unbind(),
+        "isTerminal",
+        __nova_stdout_is_terminal,
+        0,
+        gc,
+    )?;
     exports.push(("stdout", Value::from(scoped_stdout.get(agent)).unbind()));
 
     let stderr_obj: Object<'static> = OrdinaryObject::create_empty_object(agent, gc.nogc())
         .unbind()
         .into();
     let scoped_stderr = stderr_obj.scope(agent, gc.nogc());
-    define_method(agent, scoped_stderr.get(agent).unbind(), "writeSync", __nova_stderr_write_sync, 1, gc)?;
-    define_method(agent, scoped_stderr.get(agent).unbind(), "isTerminal", __nova_stderr_is_terminal, 0, gc)?;
+    define_method(
+        agent,
+        scoped_stderr.get(agent).unbind(),
+        "writeSync",
+        __nova_stderr_write_sync,
+        1,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stderr.get(agent).unbind(),
+        "isTerminal",
+        __nova_stderr_is_terminal,
+        0,
+        gc,
+    )?;
     exports.push(("stderr", Value::from(scoped_stderr.get(agent)).unbind()));
 
     Ok(exports)

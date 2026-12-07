@@ -842,7 +842,12 @@ fn commit(
                 )
                 .map_err(sql_error)?;
             ins_stmt
-                .execute(params![id, request_json, response_json, response.body.as_deref()])
+                .execute(params![
+                    id,
+                    request_json,
+                    response_json,
+                    response.body.as_deref()
+                ])
                 .map_err(sql_error)?;
         }
         tx.commit().map_err(sql_error)

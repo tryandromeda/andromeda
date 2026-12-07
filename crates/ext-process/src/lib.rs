@@ -30,25 +30,27 @@ struct SignalHandler {
 }
 
 fn dispatch_signal(context: TaskContext<'_>, signal_num: i32) {
-    context.agent.run_in_realm(context.realm_root, |agent, mut gc| {
-        let callbacks: Vec<Value<'static>> = {
-            let storage = context.storage.borrow();
-            let Some(handler) = storage
-                .get::<ProcessExtResources>()
-                .and_then(|resources| resources.handlers.get(&signal_num))
-            else {
-                return;
+    context
+        .agent
+        .run_in_realm(context.realm_root, |agent, mut gc| {
+            let callbacks: Vec<Value<'static>> = {
+                let storage = context.storage.borrow();
+                let Some(handler) = storage
+                    .get::<ProcessExtResources>()
+                    .and_then(|resources| resources.handlers.get(&signal_num))
+                else {
+                    return;
+                };
+                handler
+                    .listeners
+                    .iter()
+                    .map(|cb| Value::from(cb.get(agent, gc.nogc())).unbind())
+                    .collect()
             };
-            handler
-                .listeners
-                .iter()
-                .map(|cb| Value::from(cb.get(agent, gc.nogc())).unbind())
-                .collect()
-        };
-        for cb in callbacks {
-            call_callback(agent, cb, gc.reborrow());
-        }
-    });
+            for cb in callbacks {
+                call_callback(agent, cb, gc.reborrow());
+            }
+        });
 }
 
 fn signal_number(name: &str) -> Option<i32> {
@@ -132,9 +134,7 @@ pub mod process_module {
         env::current_dir()
             .map(|p| p.to_string_lossy().into_owned())
             .map_err(|e| {
-                JsError::error(
-                    RuntimeError::process_error("cwd", e.to_string()).to_string(),
-                )
+                JsError::error(RuntimeError::process_error("cwd", e.to_string()).to_string())
             })
     }
 
@@ -291,16 +291,29 @@ fn init_process_module(
         .into();
     exports.push(("args", args_arr));
 
-    let version_val =
-        Value::from_static_str(agent, env!("CARGO_PKG_VERSION"), gc.nogc()).unbind();
+    let version_val = Value::from_static_str(agent, env!("CARGO_PKG_VERSION"), gc.nogc()).unbind();
     exports.push(("version", version_val));
 
     let env_obj: Object<'static> = OrdinaryObject::create_empty_object(agent, gc.nogc())
         .unbind()
         .into();
     let scoped_env = env_obj.scope(agent, gc.nogc());
-    define_method(agent, scoped_env.get(agent).unbind(), "get", __nova_env_get, 1, gc)?;
-    define_method(agent, scoped_env.get(agent).unbind(), "set", __nova_env_set, 2, gc)?;
+    define_method(
+        agent,
+        scoped_env.get(agent).unbind(),
+        "get",
+        __nova_env_get,
+        1,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_env.get(agent).unbind(),
+        "set",
+        __nova_env_set,
+        2,
+        gc,
+    )?;
     define_method(
         agent,
         scoped_env.get(agent).unbind(),

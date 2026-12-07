@@ -444,11 +444,7 @@ pub mod command_module {
         /// A promise that resolves with the exit status when the process completes.
         #[getter]
         #[js(ts_return = "Promise<CommandStatus>")]
-        pub fn status(
-            self,
-            agent: &mut Agent,
-            gc: &mut GcScope<'_, '_>,
-        ) -> Value<'static> {
+        pub fn status(self, agent: &mut Agent, gc: &mut GcScope<'_, '_>) -> Value<'static> {
             let capability = PromiseCapability::new(agent, gc.nogc());
             let promise = capability.promise().unbind();
             let root = Global::new(agent, Value::from(promise));
@@ -502,20 +498,16 @@ pub mod command_module {
                 .lock()
                 .map_err(|_| JsError::error("Failed to lock child process"))?;
             match guard.as_mut() {
-                Some(child) => child
-                    .start_kill()
-                    .map_err(|e| JsError::error(RuntimeError::process_error("kill", e.to_string()).to_string())),
+                Some(child) => child.start_kill().map_err(|e| {
+                    JsError::error(RuntimeError::process_error("kill", e.to_string()).to_string())
+                }),
                 None => Err(JsError::error("Child process has already exited")),
             }
         }
 
         /// Waits for the child to exit completely, returning all its output and status.
         #[js(ts_return = "Promise<CommandOutput>")]
-        pub fn output(
-            self,
-            agent: &mut Agent,
-            gc: &mut GcScope<'_, '_>,
-        ) -> Value<'static> {
+        pub fn output(self, agent: &mut Agent, gc: &mut GcScope<'_, '_>) -> Value<'static> {
             let capability = PromiseCapability::new(agent, gc.nogc());
             let promise = capability.promise().unbind();
             let root = Global::new(agent, Value::from(promise));
@@ -591,11 +583,7 @@ pub mod command_module {
 
         /// Runs the command and waits for it to complete, returning its output.
         #[js(ts_return = "Promise<CommandOutput>")]
-        pub fn output(
-            self,
-            agent: &mut Agent,
-            gc: &mut GcScope<'_, '_>,
-        ) -> Value<'static> {
+        pub fn output(self, agent: &mut Agent, gc: &mut GcScope<'_, '_>) -> Value<'static> {
             let capability = PromiseCapability::new(agent, gc.nogc());
             let promise = capability.promise().unbind();
             let root = Global::new(agent, Value::from(promise));

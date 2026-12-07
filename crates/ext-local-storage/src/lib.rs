@@ -761,8 +761,8 @@ pub mod local_storage_module {
                 .unbind()
                 .map_err(|error| JsError::value(error.value().unbind()))?
                 as usize;
-            let found =
-                key_at(host(agent), persistent, index).map_err(|error| db_error(agent, error, gc))?;
+            let found = key_at(host(agent), persistent, index)
+                .map_err(|error| db_error(agent, error, gc))?;
             Ok(found.map_or(Value::Null, |key| js_string(agent, &key, gc)))
         }
         #[js(instance, name = "getItem", required = 1, ts_return = "string | null")]

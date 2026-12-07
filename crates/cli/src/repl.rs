@@ -84,8 +84,8 @@ pub fn run_repl_with_config(
         create_global_object,
         create_global_this_value,
         Some(
-            |agent: &mut Agent, global: Object<'_>, mut gc: GcScope<'_, '_>| {
-                match extensions.install_with(
+            |agent: &mut Agent, global: Object<'_>, mut gc: GcScope<'_, '_>| match extensions
+                .install_with(
                     agent,
                     global,
                     gc.reborrow(),
@@ -98,13 +98,12 @@ pub fn run_repl_with_config(
                         );
                     },
                 ) {
-                    Ok(_) => {
-                        if effective_expose_internals {
-                            install_internals(agent, global, gc);
-                        }
+                Ok(_) => {
+                    if effective_expose_internals {
+                        install_internals(agent, global, gc);
                     }
-                    Err(error) => installation = Err(error),
                 }
+                Err(error) => installation = Err(error),
             },
         ),
     );

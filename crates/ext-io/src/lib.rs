@@ -126,9 +126,23 @@ fn io_error_ctor<'gc>(
         .unbind();
     let obj_obj = Object::from(obj);
     let obj_scoped = obj_obj.scope(agent, gc.nogc());
-    let _ = define_value_property(agent, obj_scoped.get(agent), "name", name_val, false, &mut gc);
+    let _ = define_value_property(
+        agent,
+        obj_scoped.get(agent),
+        "name",
+        name_val,
+        false,
+        &mut gc,
+    );
     let msg_val = Value::from_string(agent, msg, gc.nogc()).unbind();
-    let _ = define_value_property(agent, obj_scoped.get(agent), "message", msg_val, false, &mut gc);
+    let _ = define_value_property(
+        agent,
+        obj_scoped.get(agent),
+        "message",
+        msg_val,
+        false,
+        &mut gc,
+    );
     Ok(Value::from(obj_scoped.get(agent)).bind(gc.into_nogc()))
 }
 
@@ -215,11 +229,7 @@ pub fn get_or_init_io_errors(
 }
 
 /// Convert a formatted error string into the matching JavaScript Error instance.
-pub fn io_error_value(
-    agent: &mut Agent,
-    text: &str,
-    gc: &mut GcScope<'_, '_>,
-) -> Value<'static> {
+pub fn io_error_value(agent: &mut Agent, text: &str, gc: &mut GcScope<'_, '_>) -> Value<'static> {
     let _ = get_or_init_io_errors(agent, gc);
     let (kind, message) = match text.split_once(": ") {
         Some((k, m)) => (k, m),

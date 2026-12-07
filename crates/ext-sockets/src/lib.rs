@@ -122,9 +122,14 @@ struct ListenerResource {
 
 #[derive(Clone)]
 enum AddrData {
-    Tcp { hostname: String, port: u16 },
+    Tcp {
+        hostname: String,
+        port: u16,
+    },
     #[cfg(unix)]
-    Unix { path: String },
+    Unix {
+        path: String,
+    },
 }
 
 impl AddrData {
@@ -251,12 +256,7 @@ fn read_string_array(
         let key = PropertyKey::from(i as u32);
         if let Ok(elem) = scoped
             .get(agent)
-            .internal_get(
-                agent,
-                key,
-                Value::from(scoped.get(agent)),
-                gc.reborrow(),
-            )
+            .internal_get(agent, key, Value::from(scoped.get(agent)), gc.reborrow())
             .unbind()
             && let Ok(s) = elem.to_string(agent, gc.reborrow()).unbind()
             && let Some(text) = s.as_str(agent)
@@ -327,9 +327,7 @@ fn extract_bytes_from_chunk(
             .map_err(|_| JsError::type_error("Invalid string chunk"))?;
         return Ok(s.as_str(agent).unwrap_or("").as_bytes().to_vec());
     }
-    Err(JsError::type_error(
-        "Expected a BufferSource or Uint8Array",
-    ))
+    Err(JsError::type_error("Expected a BufferSource or Uint8Array"))
 }
 
 fn spawn_async_promise<T, F, C>(
@@ -381,7 +379,10 @@ where
     Value::Promise(promise)
 }
 
-fn get_type_error_prototype(agent: &mut Agent, gc: &mut GcScope<'_, '_>) -> Option<Object<'static>> {
+fn get_type_error_prototype(
+    agent: &mut Agent,
+    gc: &mut GcScope<'_, '_>,
+) -> Option<Object<'static>> {
     let global = agent.current_global_object(gc.nogc()).unbind();
     let te_val = read_prop_val(agent, global, "TypeError", gc);
     let te_obj = Object::try_from(te_val).ok()?;
@@ -571,8 +572,7 @@ fn bind_tcp(hostname: &str, port: u16, reuse_port: bool) -> io::Result<TcpListen
     } else {
         socket2::Domain::IPV6
     };
-    let socket =
-        socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
+    let socket = socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
     socket.set_reuse_address(true)?;
     #[cfg(unix)]
     if reuse_port {
@@ -778,7 +778,14 @@ fn listener_async_iterator<'gc>(
         &mut gc,
     );
     if let Ok(next_fn) = create_closure(agent, "next", 0, listener_iter_next, listener, &mut gc) {
-        let _ = define_value_property(agent, iter_scoped.get(agent), "next", next_fn, true, &mut gc);
+        let _ = define_value_property(
+            agent,
+            iter_scoped.get(agent),
+            "next",
+            next_fn,
+            true,
+            &mut gc,
+        );
     }
     Ok(Value::from(iter_scoped.get(agent)).bind(gc.into_nogc()))
 }
@@ -928,7 +935,11 @@ fn socket_readable_pull<'gc>(
         &mut gc,
         async move {
             let mut rx = state.opened_notify.subscribe();
-            let opened = rx.wait_for(|v| v.is_some()).await.ok().and_then(|v| v.clone());
+            let opened = rx
+                .wait_for(|v| v.is_some())
+                .await
+                .ok()
+                .and_then(|v| v.clone());
             if let Some(Err(e)) = opened {
                 return Err(e);
             }
@@ -937,7 +948,10 @@ fn socket_readable_pull<'gc>(
                 return Ok(Vec::new());
             };
             let bytes = read_from_socket(&conn.resource, 65536).await?;
-            if bytes.is_empty() && !state.allow_half_open && !state.settled.swap(true, Ordering::SeqCst) {
+            if bytes.is_empty()
+                && !state.allow_half_open
+                && !state.settled.swap(true, Ordering::SeqCst)
+            {
                 conn.close_inner();
                 state.closed_notify.send_replace(Some(Ok(())));
             }
@@ -1003,7 +1017,11 @@ fn socket_writable_write<'gc>(
         &mut gc,
         async move {
             let mut rx = state.opened_notify.subscribe();
-            let opened = rx.wait_for(|v| v.is_some()).await.ok().and_then(|v| v.clone());
+            let opened = rx
+                .wait_for(|v| v.is_some())
+                .await
+                .ok()
+                .and_then(|v| v.clone());
             if let Some(Err(e)) = opened {
                 return Err(e);
             }
@@ -1324,12 +1342,10 @@ pub mod sockets_module {
                 return Err(JsError::error("WritableStream is not available"));
             };
             let ws_ctor_scoped = ws_ctor.scope(agent, gc.nogc());
-            let sink =
-                Object::from(OrdinaryObject::create_empty_object(agent, gc.nogc()).unbind());
+            let sink = Object::from(OrdinaryObject::create_empty_object(agent, gc.nogc()).unbind());
             let sink_scoped = sink.scope(agent, gc.nogc());
-            let write_fn =
-                create_closure(agent, "write", 1, conn_writable_write, self.clone(), gc)
-                    .map_err(|_| JsError::error("Failed to create write closure"))?;
+            let write_fn = create_closure(agent, "write", 1, conn_writable_write, self.clone(), gc)
+                .map_err(|_| JsError::error("Failed to create write closure"))?;
             set_prop(agent, sink_scoped.get(agent), "write", write_fn, gc);
             let close_fn = create_closure(agent, "close", 0, conn_stream_close, self.clone(), gc)
                 .map_err(|_| JsError::error("Failed to create close closure"))?;
@@ -1432,9 +1448,15 @@ pub mod sockets_module {
             let source =
                 Object::from(OrdinaryObject::create_empty_object(agent, gc.nogc()).unbind());
             let source_scoped = source.scope(agent, gc.nogc());
-            let pull_fn =
-                create_closure(agent, "pull", 1, socket_readable_pull, self.state.clone(), gc)
-                    .map_err(|_| JsError::error("Failed to create pull closure"))?;
+            let pull_fn = create_closure(
+                agent,
+                "pull",
+                1,
+                socket_readable_pull,
+                self.state.clone(),
+                gc,
+            )
+            .map_err(|_| JsError::error("Failed to create pull closure"))?;
             set_prop(agent, source_scoped.get(agent), "pull", pull_fn, gc);
             let cancel_fn = create_closure(agent, "cancel", 0, socket_noop, (), gc)
                 .map_err(|_| JsError::error("Failed to create cancel closure"))?;
@@ -1467,8 +1489,7 @@ pub mod sockets_module {
                 return Err(JsError::error("WritableStream is not available"));
             };
             let ws_ctor_scoped = ws_ctor.scope(agent, gc.nogc());
-            let sink =
-                Object::from(OrdinaryObject::create_empty_object(agent, gc.nogc()).unbind());
+            let sink = Object::from(OrdinaryObject::create_empty_object(agent, gc.nogc()).unbind());
             let sink_scoped = sink.scope(agent, gc.nogc());
             let write_fn = create_closure(
                 agent,
@@ -1571,9 +1592,9 @@ pub mod sockets_module {
         pub fn close(self, agent: &mut Agent, gc: &mut GcScope<'_, '_>) -> Value<'static> {
             if !self.state.settled.swap(true, Ordering::SeqCst) {
                 if self.state.opened_notify.borrow().is_none() {
-                    self.state
-                        .opened_notify
-                        .send_replace(Some(Err("SocketError: socket was closed before it opened".to_string())));
+                    self.state.opened_notify.send_replace(Some(Err(
+                        "SocketError: socket was closed before it opened".to_string(),
+                    )));
                 }
                 let conn_mutex = self.state.conn.clone();
                 tokio::spawn(async move {
@@ -1692,15 +1713,19 @@ pub mod sockets_module {
     pub fn connect_connection(
         agent: &mut Agent,
         gc: &mut GcScope<'_, '_>,
-        #[js(ts_type = "{ hostname?: string; port: number; transport?: \"tcp\" } | { transport: \"unix\"; path: string }")]
+        #[js(
+            ts_type = "{ hostname?: string; port: number; transport?: \"tcp\" } | { transport: \"unix\"; path: string }"
+        )]
         options: Value<'static>,
     ) -> Result<Value<'static>, JsError> {
         let Ok(obj) = Object::try_from(options) else {
-            return Err(JsError::type_error("connectConnection expects an options object"));
+            return Err(JsError::type_error(
+                "connectConnection expects an options object",
+            ));
         };
         let scoped = obj.scope(agent, gc.nogc());
-        let transport =
-            read_opt_string(agent, scoped.get(agent), "transport", gc).unwrap_or_else(|| "tcp".to_string());
+        let transport = read_opt_string(agent, scoped.get(agent), "transport", gc)
+            .unwrap_or_else(|| "tcp".to_string());
         match transport.as_str() {
             "tcp" => {
                 let hostname = read_opt_string(agent, scoped.get(agent), "hostname", gc)
@@ -1777,8 +1802,9 @@ pub mod sockets_module {
     pub fn connect_tls(
         agent: &mut Agent,
         gc: &mut GcScope<'_, '_>,
-        #[js(ts_type = "{ hostname?: string; port: number } & TlsSettings")]
-        options: Value<'static>,
+        #[js(ts_type = "{ hostname?: string; port: number } & TlsSettings")] options: Value<
+            'static,
+        >,
     ) -> Result<Value<'static>, JsError> {
         let Ok(obj) = Object::try_from(options) else {
             return Err(JsError::type_error("connectTls expects an options object"));
@@ -1868,15 +1894,17 @@ pub mod sockets_module {
     pub fn listen(
         agent: &mut Agent,
         gc: &mut GcScope<'_, '_>,
-        #[js(ts_type = "{ hostname?: string; port: number; transport?: \"tcp\"; reusePort?: boolean } | { transport: \"unix\"; path: string }")]
+        #[js(
+            ts_type = "{ hostname?: string; port: number; transport?: \"tcp\"; reusePort?: boolean } | { transport: \"unix\"; path: string }"
+        )]
         options: Value<'static>,
     ) -> Result<Value<'static>, JsError> {
         let Ok(obj) = Object::try_from(options) else {
             return Err(JsError::type_error("listen expects an options object"));
         };
         let scoped = obj.scope(agent, gc.nogc());
-        let transport =
-            read_opt_string(agent, scoped.get(agent), "transport", gc).unwrap_or_else(|| "tcp".to_string());
+        let transport = read_opt_string(agent, scoped.get(agent), "transport", gc)
+            .unwrap_or_else(|| "tcp".to_string());
         match transport.as_str() {
             "tcp" => {
                 let hostname = read_opt_string(agent, scoped.get(agent), "hostname", gc)
@@ -1914,7 +1942,11 @@ pub mod sockets_module {
                     return Err(JsError::type_error("path is required"));
                 };
                 let listener = UnixListener::bind(&path).map_err(|e| {
-                    io_error_js(agent, &io_error_message(&e, &format!("listen '{path}'")), gc)
+                    io_error_js(
+                        agent,
+                        &io_error_message(&e, &format!("listen '{path}'")),
+                        gc,
+                    )
                 })?;
                 let resource = ListenerResource {
                     listener: Arc::new(Mutex::new(ListenerKind::Unix(listener))),
@@ -1974,8 +2006,8 @@ pub mod sockets_module {
             (host.to_string(), port_num)
         } else if let Ok(obj) = Object::try_from(address) {
             let scoped = obj.scope(agent, gc.nogc());
-            let host = read_opt_string(agent, scoped.get(agent), "hostname", gc)
-                .unwrap_or_default();
+            let host =
+                read_opt_string(agent, scoped.get(agent), "hostname", gc).unwrap_or_default();
             let port_val = read_prop_val(agent, scoped.get(agent), "port", gc);
             let port = check_port(agent, port_val, gc)
                 .map_err(|_| socket_error_js(agent, "invalid port", gc))?;
@@ -2125,7 +2157,12 @@ impl SocketsExt {
             ops: vec![],
             storage: None,
             files: vec![],
-            modules: const { &[ExtensionModule::native("andromeda:sockets", init_sockets_module)] },
+            modules: const {
+                &[ExtensionModule::native(
+                    "andromeda:sockets",
+                    init_sockets_module,
+                )]
+            },
         }
     }
 }

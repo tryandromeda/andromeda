@@ -7,9 +7,7 @@ pub mod timeout;
 
 use std::time::Duration;
 
-use andromeda_core::{
-    Extension, ExtensionHostData, ExtensionOp, ExtensionTask, OpsStorage,
-};
+use andromeda_core::{Extension, ExtensionHostData, ExtensionOp, ExtensionTask, OpsStorage};
 use andromeda_native::prelude::*;
 use nova_vm::{
     ecmascript::{Agent, ArgumentsList, JsResult, PromiseCapability, Value},
@@ -29,11 +27,7 @@ pub mod time_module {
     /// Returns a Promise that resolves after the specified duration in milliseconds.
     #[native_fn]
     #[js(ts_return = "Promise<void>")]
-    pub fn sleep(
-        agent: &mut Agent,
-        gc: &mut GcScope<'_, '_>,
-        duration: u32,
-    ) -> Value<'static> {
+    pub fn sleep(agent: &mut Agent, gc: &mut GcScope<'_, '_>, duration: u32) -> Value<'static> {
         let dur = Duration::from_millis(duration as u64);
         let capability = PromiseCapability::new(agent, gc.nogc());
         let promise = capability.promise().unbind();

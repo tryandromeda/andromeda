@@ -49,15 +49,10 @@ impl PointerObject {
     }
 
     fn require_addr(agent: &Agent, value: Value) -> Result<usize, JsError> {
-        Self::from_value(agent, value)?
-            .ok_or_else(|| JsError::type_error("Pointer cannot be null"))
+        Self::from_value(agent, value)?.ok_or_else(|| JsError::type_error("Pointer cannot be null"))
     }
 
-    fn to_js_opt(
-        addr: usize,
-        agent: &mut Agent,
-        gc: &GcScope<'_, '_>,
-    ) -> Value<'static> {
+    fn to_js_opt(addr: usize, agent: &mut Agent, gc: &GcScope<'_, '_>) -> Value<'static> {
         if addr == 0 {
             Value::Null
         } else {
@@ -200,7 +195,8 @@ fn invoke_symbol_closure<'gc>(
         ));
     }
 
-    let result = call_ffi_with_js_args(agent, ptr_addr as *const c_void, &definition, args, &mut gc);
+    let result =
+        call_ffi_with_js_args(agent, ptr_addr as *const c_void, &definition, args, &mut gc);
     drop(guard);
     match result {
         Ok(val) => Ok(val.bind(gc.into_nogc())),
@@ -229,7 +225,12 @@ fn parse_foreign_function_obj(
     let name_key = PropertyKey::from_static_str(agent, "name", gc.nogc()).unbind();
     let name_val = scoped_def
         .get(agent)
-        .internal_get(agent, name_key, Value::from(scoped_def.get(agent)), gc.reborrow())
+        .internal_get(
+            agent,
+            name_key,
+            Value::from(scoped_def.get(agent)),
+            gc.reborrow(),
+        )
         .unbind()
         .map_err(|_| JsError::type_error("Failed to read symbol name"))?;
     let name = if name_val.is_undefined() || name_val.is_null() {
@@ -244,7 +245,12 @@ fn parse_foreign_function_obj(
     let opt_key = PropertyKey::from_static_str(agent, "optional", gc.nogc()).unbind();
     let opt_val = scoped_def
         .get(agent)
-        .internal_get(agent, opt_key, Value::from(scoped_def.get(agent)), gc.reborrow())
+        .internal_get(
+            agent,
+            opt_key,
+            Value::from(scoped_def.get(agent)),
+            gc.reborrow(),
+        )
         .unbind()
         .unwrap_or(Value::Boolean(false));
     let optional = bool::from_js(agent, opt_val, gc.reborrow()).unwrap_or(false);
@@ -252,7 +258,12 @@ fn parse_foreign_function_obj(
     let nb_key = PropertyKey::from_static_str(agent, "nonblocking", gc.nogc()).unbind();
     let nb_val = scoped_def
         .get(agent)
-        .internal_get(agent, nb_key, Value::from(scoped_def.get(agent)), gc.reborrow())
+        .internal_get(
+            agent,
+            nb_key,
+            Value::from(scoped_def.get(agent)),
+            gc.reborrow(),
+        )
         .unbind()
         .unwrap_or(Value::Boolean(false));
     let nonblocking = bool::from_js(agent, nb_val, gc.reborrow()).unwrap_or(false);
@@ -260,7 +271,12 @@ fn parse_foreign_function_obj(
     let params_key = PropertyKey::from_static_str(agent, "parameters", gc.nogc()).unbind();
     let params_val = scoped_def
         .get(agent)
-        .internal_get(agent, params_key, Value::from(scoped_def.get(agent)), gc.reborrow())
+        .internal_get(
+            agent,
+            params_key,
+            Value::from(scoped_def.get(agent)),
+            gc.reborrow(),
+        )
         .unbind()
         .map_err(|_| JsError::type_error("Failed to read 'parameters'"))?;
 
@@ -298,7 +314,12 @@ fn parse_foreign_function_obj(
     let result_key = PropertyKey::from_static_str(agent, "result", gc.nogc()).unbind();
     let result_val = scoped_def
         .get(agent)
-        .internal_get(agent, result_key, Value::from(scoped_def.get(agent)), gc.reborrow())
+        .internal_get(
+            agent,
+            result_key,
+            Value::from(scoped_def.get(agent)),
+            gc.reborrow(),
+        )
         .unbind()
         .map_err(|_| JsError::type_error("Failed to read 'result'"))?;
     let result = if result_val.is_undefined() {
@@ -418,11 +439,8 @@ fn call_ffi_with_js_args(
         native_args.push(marshal_js_arg(agent, args.get(idx), param_ty, gc)?);
     }
 
-    let ffi_arg_types: Vec<middle::Type> = def
-        .parameters
-        .iter()
-        .map(NativeType::to_ffi_type)
-        .collect();
+    let ffi_arg_types: Vec<middle::Type> =
+        def.parameters.iter().map(NativeType::to_ffi_type).collect();
     let ffi_ret_type = def.result.to_ffi_type();
     let cif = middle::Cif::new(ffi_arg_types, ffi_ret_type);
     let code_ptr = middle::CodePtr::from_ptr(fn_ptr);
@@ -534,11 +552,7 @@ pub mod ffi_module {
 
     #[native_class]
     impl UnsafePointer {
-        pub fn create(
-            agent: &mut Agent,
-            gc: &mut GcScope<'_, '_>,
-            value: u64,
-        ) -> Value<'static> {
+        pub fn create(agent: &mut Agent, gc: &mut GcScope<'_, '_>, value: u64) -> Value<'static> {
             PointerObject::to_js_opt(value as usize, agent, gc)
         }
 
@@ -588,11 +602,7 @@ pub mod ffi_module {
         }
 
         #[getter]
-        pub fn pointer(
-            self,
-            agent: &mut Agent,
-            gc: &mut GcScope<'_, '_>,
-        ) -> Value<'static> {
+        pub fn pointer(self, agent: &mut Agent, gc: &mut GcScope<'_, '_>) -> Value<'static> {
             PointerObject::to_js_opt(self.addr, agent, gc)
         }
 
@@ -616,57 +626,49 @@ pub mod ffi_module {
 
         #[js(name = "getInt16")]
         pub fn get_int16(&self, offset: Option<i64>) -> i16 {
-            let ptr =
-                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const i16;
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const i16;
             unsafe { ptr.read_unaligned() }
         }
 
         #[js(name = "getUint16")]
         pub fn get_uint16(&self, offset: Option<i64>) -> u16 {
-            let ptr =
-                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u16;
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u16;
             unsafe { ptr.read_unaligned() }
         }
 
         #[js(name = "getInt32")]
         pub fn get_int32(&self, offset: Option<i64>) -> i32 {
-            let ptr =
-                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const i32;
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const i32;
             unsafe { ptr.read_unaligned() }
         }
 
         #[js(name = "getUint32")]
         pub fn get_uint32(&self, offset: Option<i64>) -> u32 {
-            let ptr =
-                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u32;
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u32;
             unsafe { ptr.read_unaligned() }
         }
 
         #[js(name = "getBigInt64")]
         pub fn get_big_int64(&self, offset: Option<i64>) -> i64 {
-            let ptr =
-                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const i64;
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const i64;
             unsafe { ptr.read_unaligned() }
         }
 
         #[js(name = "getBigUint64")]
         pub fn get_big_uint64(&self, offset: Option<i64>) -> u64 {
-            let ptr =
-                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u64;
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const u64;
             unsafe { ptr.read_unaligned() }
         }
 
         #[js(name = "getFloat32")]
         pub fn get_float32(&self, offset: Option<i64>) -> f32 {
-            let ptr =
-                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const f32;
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const f32;
             unsafe { ptr.read_unaligned() }
         }
 
         #[js(name = "getFloat64")]
         pub fn get_float64(&self, offset: Option<i64>) -> f64 {
-            let ptr =
-                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const f64;
+            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const f64;
             unsafe { ptr.read_unaligned() }
         }
 
@@ -675,7 +677,9 @@ pub mod ffi_module {
             let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize)
                 as *const std::os::raw::c_char;
             if ptr.is_null() {
-                return Err(JsError::type_error("Cannot read C string from null pointer"));
+                return Err(JsError::type_error(
+                    "Cannot read C string from null pointer",
+                ));
             }
             let cstr = unsafe { CStr::from_ptr(ptr) };
             Ok(cstr.to_string_lossy().into_owned())
@@ -688,8 +692,8 @@ pub mod ffi_module {
             gc: &mut GcScope<'_, '_>,
             offset: Option<i64>,
         ) -> Value<'static> {
-            let ptr = (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize)
-                as *const usize;
+            let ptr =
+                (self.addr as isize).wrapping_add(offset.unwrap_or(0) as isize) as *const usize;
             let val = unsafe { ptr.read_unaligned() };
             PointerObject::to_js_opt(val, agent, gc)
         }
@@ -790,11 +794,7 @@ pub mod ffi_module {
         }
 
         #[getter]
-        pub fn pointer(
-            self,
-            agent: &mut Agent,
-            gc: &mut GcScope<'_, '_>,
-        ) -> Value<'static> {
+        pub fn pointer(self, agent: &mut Agent, gc: &mut GcScope<'_, '_>) -> Value<'static> {
             PointerObject::to_js_opt(self.addr, agent, gc)
         }
 
@@ -804,7 +804,13 @@ pub mod ffi_module {
             gc: &mut GcScope<'_, '_>,
             args: ArgumentsList,
         ) -> Result<Value<'static>, JsError> {
-            call_ffi_with_js_args(agent, self.addr as *const c_void, &self.definition, args, gc)
+            call_ffi_with_js_args(
+                agent,
+                self.addr as *const c_void,
+                &self.definition,
+                args,
+                gc,
+            )
         }
     }
 
@@ -825,11 +831,7 @@ pub mod ffi_module {
         }
 
         #[getter]
-        pub fn pointer(
-            self,
-            agent: &mut Agent,
-            gc: &mut GcScope<'_, '_>,
-        ) -> Value<'static> {
+        pub fn pointer(self, agent: &mut Agent, gc: &mut GcScope<'_, '_>) -> Value<'static> {
             if self.closed {
                 Value::Null
             } else {
@@ -895,7 +897,12 @@ pub mod ffi_module {
             };
             let val = scoped_def
                 .get(agent)
-                .internal_get(agent, key, Value::from(scoped_def.get(agent)), gc.reborrow())
+                .internal_get(
+                    agent,
+                    key,
+                    Value::from(scoped_def.get(agent)),
+                    gc.reborrow(),
+                )
                 .unbind()
                 .map_err(|_| JsError::type_error("Failed to read symbol definition"))?;
             let def_obj = Object::try_from(val)
@@ -920,7 +927,8 @@ pub mod ffi_module {
 
             let Some(ptr_addr) = ptr_opt else {
                 if ff.optional {
-                    let prop_key = PropertyKey::from_string(agent, sym_name.to_owned(), gc.nogc()).unbind();
+                    let prop_key =
+                        PropertyKey::from_string(agent, sym_name.to_owned(), gc.nogc()).unbind();
                     let _ = scoped_symbols
                         .get(agent)
                         .internal_define_own_property(

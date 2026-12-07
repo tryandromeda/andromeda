@@ -600,7 +600,10 @@ impl Renderer {
                         using_clear = command.is_clear;
                     }
                     pass.set_bind_group(0, &command.bind_group, &[]);
-                    pass.draw(command.first_vertex..command.first_vertex + command.length, 0..1);
+                    pass.draw(
+                        command.first_vertex..command.first_vertex + command.length,
+                        0..1,
+                    );
                 }
             }
         }
@@ -770,8 +773,10 @@ impl Renderer {
                 .extend_from_slice(&coord.0.to_ne_bytes());
             self.frame_vertex_data
                 .extend_from_slice(&coord.1.to_ne_bytes());
-            self.frame_vertex_data.extend_from_slice(&0.0f32.to_ne_bytes());
-            self.frame_vertex_data.extend_from_slice(&0.0f32.to_ne_bytes());
+            self.frame_vertex_data
+                .extend_from_slice(&0.0f32.to_ne_bytes());
+            self.frame_vertex_data
+                .extend_from_slice(&0.0f32.to_ne_bytes());
         }
 
         let uniform_bytes = data.fill_data.uniforms.encode_gpu();
@@ -799,9 +804,7 @@ impl Renderer {
         let gradient_ref = custom_gradient
             .as_ref()
             .unwrap_or(&self.default_gradient_buffer);
-        let tex_view_ref = texture_view
-            .as_ref()
-            .unwrap_or(&self.default_texture_view);
+        let tex_view_ref = texture_view.as_ref().unwrap_or(&self.default_texture_view);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,

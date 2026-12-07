@@ -849,7 +849,9 @@ pub mod fs_module {
                 agent,
                 gc,
                 move || FsFile::with_file(&file_arc, |f| f.write(&data), "write"),
-                |agent, n, gc| Ok(Value::from(Number::from_i64(agent, n as i64, gc.nogc())).unbind()),
+                |agent, n, gc| {
+                    Ok(Value::from(Number::from_i64(agent, n as i64, gc.nogc())).unbind())
+                },
             ))
         }
 
@@ -1061,7 +1063,8 @@ pub mod fs_module {
             };
             let rs_ctor_scoped = rs_ctor.scope(agent, gc.nogc());
 
-            let source = Object::from(OrdinaryObject::create_empty_object(agent, gc.nogc()).unbind());
+            let source =
+                Object::from(OrdinaryObject::create_empty_object(agent, gc.nogc()).unbind());
             let source_scoped = source.scope(agent, gc.nogc());
 
             let pull_fn = create_closure(agent, "pull", 1, fs_readable_pull, self.file.clone(), gc)
@@ -1105,16 +1108,19 @@ pub mod fs_module {
             let sink = Object::from(OrdinaryObject::create_empty_object(agent, gc.nogc()).unbind());
             let sink_scoped = sink.scope(agent, gc.nogc());
 
-            let write_fn = create_closure(agent, "write", 1, fs_writable_write, self.file.clone(), gc)
-                .map_err(|_| JsError::error("Failed to create write closure"))?;
+            let write_fn =
+                create_closure(agent, "write", 1, fs_writable_write, self.file.clone(), gc)
+                    .map_err(|_| JsError::error("Failed to create write closure"))?;
             set_prop(agent, sink_scoped.get(agent), "write", write_fn, gc);
 
-            let close_fn = create_closure(agent, "close", 0, fs_stream_close, self.file.clone(), gc)
-                .map_err(|_| JsError::error("Failed to create close closure"))?;
+            let close_fn =
+                create_closure(agent, "close", 0, fs_stream_close, self.file.clone(), gc)
+                    .map_err(|_| JsError::error("Failed to create close closure"))?;
             set_prop(agent, sink_scoped.get(agent), "close", close_fn, gc);
 
-            let abort_fn = create_closure(agent, "abort", 0, fs_stream_close, self.file.clone(), gc)
-                .map_err(|_| JsError::error("Failed to create abort closure"))?;
+            let abort_fn =
+                create_closure(agent, "abort", 0, fs_stream_close, self.file.clone(), gc)
+                    .map_err(|_| JsError::error("Failed to create abort closure"))?;
             set_prop(agent, sink_scoped.get(agent), "abort", abort_fn, gc);
 
             let mut ctor_args = [Value::from(sink_scoped.get(agent)).unbind()];
@@ -1139,8 +1145,13 @@ pub mod fs_module {
         gc: &mut GcScope<'_, '_>,
         path: String,
     ) -> Result<String, JsError> {
-        fs::read_to_string(&path)
-            .map_err(|e| io_error_js(agent, &io_error_message(&e, &format!("readtextfile '{path}'")), gc))
+        fs::read_to_string(&path).map_err(|e| {
+            io_error_js(
+                agent,
+                &io_error_message(&e, &format!("readtextfile '{path}'")),
+                gc,
+            )
+        })
     }
 
     /// Asynchronously reads a UTF-8 text file from the filesystem.
@@ -1170,8 +1181,13 @@ pub mod fs_module {
         path: String,
         data: String,
     ) -> Result<(), JsError> {
-        fs::write(&path, data)
-            .map_err(|e| io_error_js(agent, &io_error_message(&e, &format!("writetextfile '{path}'")), gc))
+        fs::write(&path, data).map_err(|e| {
+            io_error_js(
+                agent,
+                &io_error_message(&e, &format!("writetextfile '{path}'")),
+                gc,
+            )
+        })
     }
 
     /// Asynchronously writes text data to a file on the filesystem.
@@ -1202,8 +1218,13 @@ pub mod fs_module {
         gc: &mut GcScope<'_, '_>,
         path: String,
     ) -> Result<Value<'static>, JsError> {
-        let bytes = fs::read(&path)
-            .map_err(|e| io_error_js(agent, &io_error_message(&e, &format!("readfile '{path}'")), gc))?;
+        let bytes = fs::read(&path).map_err(|e| {
+            io_error_js(
+                agent,
+                &io_error_message(&e, &format!("readfile '{path}'")),
+                gc,
+            )
+        })?;
         let arr = uint8_array_from_slice(agent, &bytes, gc.nogc())
             .unbind()
             .map_err(|_| JsError::error("Failed to create Uint8Array"))?;
@@ -1213,11 +1234,7 @@ pub mod fs_module {
     /// Asynchronously reads binary data from a file.
     #[native_fn(name = "readFile")]
     #[js(ts_return = "Promise<Uint8Array>")]
-    pub fn read_file(
-        agent: &mut Agent,
-        gc: &mut GcScope<'_, '_>,
-        path: String,
-    ) -> Value<'static> {
+    pub fn read_file(agent: &mut Agent, gc: &mut GcScope<'_, '_>, path: String) -> Value<'static> {
         spawn_fs_promise(
             agent,
             gc,
@@ -1242,8 +1259,13 @@ pub mod fs_module {
         #[js(ts_type = "Uint8Array")] data: Value<'static>,
     ) -> Result<(), JsError> {
         let bytes = extract_uint8_bytes(agent, data)?;
-        fs::write(&path, bytes)
-            .map_err(|e| io_error_js(agent, &io_error_message(&e, &format!("writefile '{path}'")), gc))
+        fs::write(&path, bytes).map_err(|e| {
+            io_error_js(
+                agent,
+                &io_error_message(&e, &format!("writefile '{path}'")),
+                gc,
+            )
+        })
     }
 
     /// Asynchronously writes binary data to a file.
@@ -1326,11 +1348,7 @@ pub mod fs_module {
     /// Asynchronously creates or truncates a file and opens it for reading and writing.
     #[native_fn]
     #[js(ts_return = "Promise<FsFile>")]
-    pub fn create(
-        agent: &mut Agent,
-        gc: &mut GcScope<'_, '_>,
-        path: String,
-    ) -> Value<'static> {
+    pub fn create(agent: &mut Agent, gc: &mut GcScope<'_, '_>, path: String) -> Value<'static> {
         let opts = OpenOpts {
             read: true,
             write: true,
@@ -1380,9 +1398,9 @@ pub mod fs_module {
             agent,
             gc,
             move || {
-                fs::copy(&source, &destination)
-                    .map(|_| ())
-                    .map_err(|e| io_error_message(&e, &format!("copyfile '{source}' -> '{destination}'")))
+                fs::copy(&source, &destination).map(|_| ()).map_err(|e| {
+                    io_error_message(&e, &format!("copyfile '{source}' -> '{destination}'"))
+                })
             },
             |_, (), _| Ok(Value::Undefined),
         )
@@ -1437,11 +1455,7 @@ pub mod fs_module {
     /// Asynchronously removes a file or directory recursively.
     #[native_fn(name = "removeAll")]
     #[js(ts_return = "Promise<void>")]
-    pub fn remove_all(
-        agent: &mut Agent,
-        gc: &mut GcScope<'_, '_>,
-        path: String,
-    ) -> Value<'static> {
+    pub fn remove_all(agent: &mut Agent, gc: &mut GcScope<'_, '_>, path: String) -> Value<'static> {
         spawn_fs_promise(
             agent,
             gc,
@@ -1519,7 +1533,13 @@ pub mod fs_module {
             .write(true)
             .open(&path)
             .and_then(|f| f.set_len(len))
-            .map_err(|e| io_error_js(agent, &io_error_message(&e, &format!("truncate '{path}'")), gc))
+            .map_err(|e| {
+                io_error_js(
+                    agent,
+                    &io_error_message(&e, &format!("truncate '{path}'")),
+                    gc,
+                )
+            })
     }
 
     /// Asynchronously truncates or extends a file to `len` bytes.
@@ -1657,17 +1677,19 @@ pub mod fs_module {
     ) -> Result<String, JsError> {
         fs::read_link(&path)
             .map(|p| p.to_string_lossy().to_string())
-            .map_err(|e| io_error_js(agent, &io_error_message(&e, &format!("readlink '{path}'")), gc))
+            .map_err(|e| {
+                io_error_js(
+                    agent,
+                    &io_error_message(&e, &format!("readlink '{path}'")),
+                    gc,
+                )
+            })
     }
 
     /// Asynchronously reads the target of a symbolic link.
     #[native_fn(name = "readLink")]
     #[js(ts_return = "Promise<string>")]
-    pub fn read_link(
-        agent: &mut Agent,
-        gc: &mut GcScope<'_, '_>,
-        path: String,
-    ) -> Value<'static> {
+    pub fn read_link(agent: &mut Agent, gc: &mut GcScope<'_, '_>, path: String) -> Value<'static> {
         spawn_fs_promise(
             agent,
             gc,
@@ -1689,17 +1711,19 @@ pub mod fs_module {
     ) -> Result<String, JsError> {
         fs::canonicalize(&path)
             .map(|p| p.to_string_lossy().to_string())
-            .map_err(|e| io_error_js(agent, &io_error_message(&e, &format!("realpath '{path}'")), gc))
+            .map_err(|e| {
+                io_error_js(
+                    agent,
+                    &io_error_message(&e, &format!("realpath '{path}'")),
+                    gc,
+                )
+            })
     }
 
     /// Asynchronously resolves the canonical absolute path with symlinks expanded.
     #[native_fn(name = "realPath")]
     #[js(ts_return = "Promise<string>")]
-    pub fn real_path(
-        agent: &mut Agent,
-        gc: &mut GcScope<'_, '_>,
-        path: String,
-    ) -> Value<'static> {
+    pub fn real_path(agent: &mut Agent, gc: &mut GcScope<'_, '_>, path: String) -> Value<'static> {
         spawn_fs_promise(
             agent,
             gc,
@@ -1755,11 +1779,7 @@ pub mod fs_module {
     /// Asynchronously creates a directory and all missing parent directories.
     #[native_fn(name = "mkdirAll")]
     #[js(ts_return = "Promise<void>")]
-    pub fn mkdir_all(
-        agent: &mut Agent,
-        gc: &mut GcScope<'_, '_>,
-        path: String,
-    ) -> Value<'static> {
+    pub fn mkdir_all(agent: &mut Agent, gc: &mut GcScope<'_, '_>, path: String) -> Value<'static> {
         spawn_fs_promise(
             agent,
             gc,
@@ -1828,8 +1848,9 @@ pub mod fs_module {
         gc: &mut GcScope<'_, '_>,
         path: String,
     ) -> Result<Value<'static>, JsError> {
-        let meta = fs::metadata(&path)
-            .map_err(|e| io_error_js(agent, &io_error_message(&e, &format!("stat '{path}'")), gc))?;
+        let meta = fs::metadata(&path).map_err(|e| {
+            io_error_js(agent, &io_error_message(&e, &format!("stat '{path}'")), gc)
+        })?;
         Ok(metadata_to_js(agent, &meta, gc))
     }
 
@@ -1840,7 +1861,9 @@ pub mod fs_module {
         spawn_fs_promise(
             agent,
             gc,
-            move || fs::metadata(&path).map_err(|e| io_error_message(&e, &format!("stat '{path}'"))),
+            move || {
+                fs::metadata(&path).map_err(|e| io_error_message(&e, &format!("stat '{path}'")))
+            },
             |agent, meta, gc| Ok(metadata_to_js(agent, &meta, gc)),
         )
     }
@@ -1853,8 +1876,9 @@ pub mod fs_module {
         gc: &mut GcScope<'_, '_>,
         path: String,
     ) -> Result<Value<'static>, JsError> {
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|e| io_error_js(agent, &io_error_message(&e, &format!("lstat '{path}'")), gc))?;
+        let meta = fs::symlink_metadata(&path).map_err(|e| {
+            io_error_js(agent, &io_error_message(&e, &format!("lstat '{path}'")), gc)
+        })?;
         Ok(metadata_to_js(agent, &meta, gc))
     }
 

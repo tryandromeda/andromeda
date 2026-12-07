@@ -124,11 +124,7 @@ fn open_connection(
     Ok(Some(conn))
 }
 
-fn js_value_to_sql(
-    agent: &mut Agent,
-    value: Value<'static>,
-    gc: &mut GcScope<'_, '_>,
-) -> SqlValue {
+fn js_value_to_sql(agent: &mut Agent, value: Value<'static>, gc: &mut GcScope<'_, '_>) -> SqlValue {
     match value {
         Value::Null | Value::Undefined => SqlValue::Null,
         Value::Boolean(b) => SqlValue::Integer(if b { 1 } else { 0 }),
@@ -270,11 +266,23 @@ fn row_iter_next<'gc>(
         Some(row_vals) => {
             let val = row_to_js_object(agent, &cols, &row_vals, read_bigints, &mut gc);
             set_prop(agent, scoped.get(agent), "value", val, &mut gc);
-            set_prop(agent, scoped.get(agent), "done", Value::Boolean(false), &mut gc);
+            set_prop(
+                agent,
+                scoped.get(agent),
+                "done",
+                Value::Boolean(false),
+                &mut gc,
+            );
         }
         None => {
             set_prop(agent, scoped.get(agent), "value", Value::Undefined, &mut gc);
-            set_prop(agent, scoped.get(agent), "done", Value::Boolean(true), &mut gc);
+            set_prop(
+                agent,
+                scoped.get(agent),
+                "done",
+                Value::Boolean(true),
+                &mut gc,
+            );
         }
     }
     Ok(Value::from(scoped.get(agent)).bind(gc.into_nogc()))
@@ -391,9 +399,7 @@ pub mod sqlite_module {
             #[js(ts_type = "Uint8Array")] _changeset: Value<'static>,
             #[js(ts_type = "unknown")] _options: Option<Value<'static>>,
         ) -> Result<(), JsError> {
-            Err(JsError::error(
-                "applyChangeset is not yet implemented",
-            ))
+            Err(JsError::error("applyChangeset is not yet implemented"))
         }
 
         /// Creates a SQLite session (not yet implemented).
@@ -402,9 +408,7 @@ pub mod sqlite_module {
             self,
             #[js(ts_type = "unknown")] _options: Option<Value<'static>>,
         ) -> Result<Value<'static>, JsError> {
-            Err(JsError::error(
-                "createSession is not yet implemented",
-            ))
+            Err(JsError::error("createSession is not yet implemented"))
         }
 
         /// Registers a user-defined SQL function.
@@ -461,9 +465,7 @@ pub mod sqlite_module {
                 while let Some(row) = rows.next().map_err(|e| JsError::error(e.to_string()))? {
                     let mut vals = Vec::with_capacity(col_count);
                     for i in 0..col_count {
-                        let vr = row
-                            .get_ref(i)
-                            .map_err(|e| JsError::error(e.to_string()))?;
+                        let vr = row.get_ref(i).map_err(|e| JsError::error(e.to_string()))?;
                         vals.push(value_ref_to_owned(vr));
                     }
                     out.push(vals);
@@ -511,9 +513,7 @@ pub mod sqlite_module {
                     Some(row) => {
                         let mut vals = Vec::with_capacity(col_count);
                         for i in 0..col_count {
-                            let vr = row
-                                .get_ref(i)
-                                .map_err(|e| JsError::error(e.to_string()))?;
+                            let vr = row.get_ref(i).map_err(|e| JsError::error(e.to_string()))?;
                             vals.push(value_ref_to_owned(vr));
                         }
                         Some((cols, vals))
@@ -560,9 +560,7 @@ pub mod sqlite_module {
                 while let Some(row) = rows.next().map_err(|e| JsError::error(e.to_string()))? {
                     let mut vals = Vec::with_capacity(col_count);
                     for i in 0..col_count {
-                        let vr = row
-                            .get_ref(i)
-                            .map_err(|e| JsError::error(e.to_string()))?;
+                        let vr = row.get_ref(i).map_err(|e| JsError::error(e.to_string()))?;
                         vals.push(value_ref_to_owned(vr));
                     }
                     out.push_back(vals);
@@ -734,7 +732,12 @@ impl SqliteExt {
             ops: vec![],
             storage: None,
             files: vec![],
-            modules: const { &[ExtensionModule::native("andromeda:sqlite", init_sqlite_module)] },
+            modules: const {
+                &[ExtensionModule::native(
+                    "andromeda:sqlite",
+                    init_sqlite_module,
+                )]
+            },
         }
     }
 }

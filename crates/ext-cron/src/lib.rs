@@ -175,8 +175,9 @@ fn expr_to_cron_field(
         return Ok("*".to_string());
     };
     if val.is_number() {
-        let n = f64::from_js(agent, val, gc.reborrow())
-            .map_err(|_| JsError::type_error(format!("Invalid number for cron field \"{field}\"")))?;
+        let n = f64::from_js(agent, val, gc.reborrow()).map_err(|_| {
+            JsError::type_error(format!("Invalid number for cron field \"{field}\""))
+        })?;
         return Ok(check_int_range(field, n, min, max)?.to_string());
     }
     let Ok(obj) = Object::try_from(val) else {
@@ -217,7 +218,12 @@ fn expr_to_cron_field(
                 let key = PropertyKey::Integer(i.into());
                 let elem = scoped_arr
                     .get(agent)
-                    .internal_get(agent, key, Value::from(scoped_arr.get(agent)), gc.reborrow())
+                    .internal_get(
+                        agent,
+                        key,
+                        Value::from(scoped_arr.get(agent)),
+                        gc.reborrow(),
+                    )
                     .map_err(|_| JsError::type_error("Invalid exact element"))?
                     .unbind();
                 let n = f64::from_js(agent, elem, gc.reborrow())
@@ -319,7 +325,9 @@ pub mod cron_module {
             return Err(JsError::type_error("Cron name must not be empty"));
         }
         if name.len() > 64 {
-            return Err(JsError::type_error("Cron name must not exceed 64 characters"));
+            return Err(JsError::type_error(
+                "Cron name must not exceed 64 characters",
+            ));
         }
         if !name
             .chars()

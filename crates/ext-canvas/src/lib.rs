@@ -244,7 +244,8 @@ struct CanvasResources<'gc> {
 
 impl CanvasResources<'_> {
     fn text_renderer(&mut self) -> &mut text::TextRenderer {
-        self.text_renderer.get_or_insert_with(text::TextRenderer::new)
+        self.text_renderer
+            .get_or_insert_with(text::TextRenderer::new)
     }
 }
 
@@ -4991,22 +4992,19 @@ impl CanvasExt {
             drop(canvas);
 
             let cache_key = text::TextCacheKey::new(&text, &font_descriptor, color, spacing);
-            let cached_metrics = res
-                .renderers
-                .get_mut(rid)
-                .and_then(|mut r| {
-                    r.text_texture_cache.get(&cache_key).map(|c| {
-                        (
-                            c.width,
-                            c.height,
-                            c.baseline_y,
-                            c.x_offset,
-                            c.ascent,
-                            c.descent,
-                            c.advance_width,
-                        )
-                    })
-                });
+            let cached_metrics = res.renderers.get_mut(rid).and_then(|mut r| {
+                r.text_texture_cache.get(&cache_key).map(|c| {
+                    (
+                        c.width,
+                        c.height,
+                        c.baseline_y,
+                        c.x_offset,
+                        c.ascent,
+                        c.descent,
+                        c.advance_width,
+                    )
+                })
+            });
 
             let (width, height, baseline_y, x_offset, ascent, descent, advance_width) =
                 if let Some(m) = cached_metrics {
@@ -5151,22 +5149,19 @@ impl CanvasExt {
             drop(canvas);
 
             let cache_key = text::TextCacheKey::new(&text, &font_descriptor, color, spacing);
-            let cached_metrics = res
-                .renderers
-                .get_mut(rid)
-                .and_then(|mut r| {
-                    r.text_texture_cache.get(&cache_key).map(|c| {
-                        (
-                            c.width,
-                            c.height,
-                            c.baseline_y,
-                            c.x_offset,
-                            c.ascent,
-                            c.descent,
-                            c.advance_width,
-                        )
-                    })
-                });
+            let cached_metrics = res.renderers.get_mut(rid).and_then(|mut r| {
+                r.text_texture_cache.get(&cache_key).map(|c| {
+                    (
+                        c.width,
+                        c.height,
+                        c.baseline_y,
+                        c.x_offset,
+                        c.ascent,
+                        c.descent,
+                        c.advance_width,
+                    )
+                })
+            });
 
             let (width, height, baseline_y, x_offset, ascent, descent, advance_width) =
                 if let Some(m) = cached_metrics {

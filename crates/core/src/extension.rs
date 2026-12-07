@@ -217,14 +217,9 @@ impl ExtensionSet {
                     let realm = agent.current_realm(gc.nogc());
                     let host_defined =
                         Some(std::rc::Rc::new(module.specifier.to_owned()) as HostDefined);
-                    let synthetic = create_synthetic_module(
-                        agent,
-                        realm,
-                        &exports,
-                        host_defined,
-                        gc.nogc(),
-                    )
-                    .unbind();
+                    let synthetic =
+                        create_synthetic_module(agent, realm, &exports, host_defined, gc.nogc())
+                            .unbind();
                     on_native_module(agent, module.specifier, synthetic, gc.nogc());
                     synthetic_modules.push((module.specifier, synthetic));
                 }

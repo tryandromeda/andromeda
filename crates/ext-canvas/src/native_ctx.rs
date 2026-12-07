@@ -72,7 +72,12 @@ fn forward_with_rid<'gc>(
     this: Value,
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
-    op: fn(&mut Agent, Value<'_>, ArgumentsList<'_, '_>, GcScope<'gc, '_>) -> JsResult<'gc, Value<'gc>>,
+    op: fn(
+        &mut Agent,
+        Value<'_>,
+        ArgumentsList<'_, '_>,
+        GcScope<'gc, '_>,
+    ) -> JsResult<'gc, Value<'gc>>,
 ) -> JsResult<'gc, Value<'gc>> {
     let rid = extract_live_rid(agent, this, &gc)?;
     let rid_val = Value::from(SmallInteger::from(rid));
@@ -80,15 +85,30 @@ fn forward_with_rid<'gc>(
     match n {
         0 => {
             let mut buf = [rid_val];
-            op(agent, Value::Undefined, ArgumentsList::from_mut_slice(&mut buf), gc)
+            op(
+                agent,
+                Value::Undefined,
+                ArgumentsList::from_mut_slice(&mut buf),
+                gc,
+            )
         }
         1 => {
             let mut buf = [rid_val, args.get(0).unbind()];
-            op(agent, Value::Undefined, ArgumentsList::from_mut_slice(&mut buf), gc)
+            op(
+                agent,
+                Value::Undefined,
+                ArgumentsList::from_mut_slice(&mut buf),
+                gc,
+            )
         }
         2 => {
             let mut buf = [rid_val, args.get(0).unbind(), args.get(1).unbind()];
-            op(agent, Value::Undefined, ArgumentsList::from_mut_slice(&mut buf), gc)
+            op(
+                agent,
+                Value::Undefined,
+                ArgumentsList::from_mut_slice(&mut buf),
+                gc,
+            )
         }
         3 => {
             let mut buf = [
@@ -97,7 +117,12 @@ fn forward_with_rid<'gc>(
                 args.get(1).unbind(),
                 args.get(2).unbind(),
             ];
-            op(agent, Value::Undefined, ArgumentsList::from_mut_slice(&mut buf), gc)
+            op(
+                agent,
+                Value::Undefined,
+                ArgumentsList::from_mut_slice(&mut buf),
+                gc,
+            )
         }
         4 => {
             let mut buf = [
@@ -107,7 +132,12 @@ fn forward_with_rid<'gc>(
                 args.get(2).unbind(),
                 args.get(3).unbind(),
             ];
-            op(agent, Value::Undefined, ArgumentsList::from_mut_slice(&mut buf), gc)
+            op(
+                agent,
+                Value::Undefined,
+                ArgumentsList::from_mut_slice(&mut buf),
+                gc,
+            )
         }
         5 => {
             let mut buf = [
@@ -118,7 +148,12 @@ fn forward_with_rid<'gc>(
                 args.get(3).unbind(),
                 args.get(4).unbind(),
             ];
-            op(agent, Value::Undefined, ArgumentsList::from_mut_slice(&mut buf), gc)
+            op(
+                agent,
+                Value::Undefined,
+                ArgumentsList::from_mut_slice(&mut buf),
+                gc,
+            )
         }
         6 => {
             let mut buf = [
@@ -130,7 +165,12 @@ fn forward_with_rid<'gc>(
                 args.get(4).unbind(),
                 args.get(5).unbind(),
             ];
-            op(agent, Value::Undefined, ArgumentsList::from_mut_slice(&mut buf), gc)
+            op(
+                agent,
+                Value::Undefined,
+                ArgumentsList::from_mut_slice(&mut buf),
+                gc,
+            )
         }
         _ => {
             let mut vec = Vec::with_capacity(n + 1);
@@ -164,7 +204,13 @@ fn ctx_fill_rect<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_fill_rect)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_fill_rect,
+    )
 }
 
 fn ctx_stroke_rect<'gc>(
@@ -173,7 +219,13 @@ fn ctx_stroke_rect<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, CanvasExt::internal_canvas_stroke_rect)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        CanvasExt::internal_canvas_stroke_rect,
+    )
 }
 
 fn ctx_clear_rect<'gc>(
@@ -182,7 +234,13 @@ fn ctx_clear_rect<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_clear_rect)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_clear_rect,
+    )
 }
 
 fn ctx_begin_path<'gc>(
@@ -191,7 +249,13 @@ fn ctx_begin_path<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_begin_path)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_begin_path,
+    )
 }
 
 fn ctx_close_path<'gc>(
@@ -200,7 +264,13 @@ fn ctx_close_path<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_close_path)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_close_path,
+    )
 }
 
 fn ctx_move_to<'gc>(
@@ -209,7 +279,13 @@ fn ctx_move_to<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_move_to)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_move_to,
+    )
 }
 
 fn ctx_line_to<'gc>(
@@ -218,7 +294,13 @@ fn ctx_line_to<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_line_to)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_line_to,
+    )
 }
 
 fn ctx_rect<'gc>(
@@ -227,7 +309,13 @@ fn ctx_rect<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_rect)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_rect,
+    )
 }
 
 fn extract_single_radius<'gc>(
@@ -315,12 +403,7 @@ fn normalize_round_rect_radii<'gc>(
             let key = PropertyKey::from(i as u32);
             let elem = scoped
                 .get(agent)
-                .internal_get(
-                    agent,
-                    key,
-                    Value::from(scoped.get(agent)),
-                    gc.reborrow(),
-                )
+                .internal_get(agent, key, Value::from(scoped.get(agent)), gc.reborrow())
                 .unbind()?;
             *slot = extract_single_radius(agent, elem, gc)?;
         }
@@ -377,7 +460,13 @@ fn ctx_ellipse<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_ellipse)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_ellipse,
+    )
 }
 
 fn ctx_bezier_curve_to<'gc>(
@@ -386,7 +475,13 @@ fn ctx_bezier_curve_to<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_bezier_curve_to)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_bezier_curve_to,
+    )
 }
 
 fn ctx_quadratic_curve_to<'gc>(
@@ -414,7 +509,9 @@ fn ctx_fill<'gc>(
     let first = args.get(0).unbind();
     if let Ok(obj) = Object::try_from(first) {
         let key = PropertyKey::from_static_str(agent, "getRid", gc.nogc()).unbind();
-        if let Ok(val) = obj.internal_get(agent, key, Value::from(obj), gc.reborrow()).unbind()
+        if let Ok(val) = obj
+            .internal_get(agent, key, Value::from(obj), gc.reborrow())
+            .unbind()
             && let Ok(func) = nova_vm::ecmascript::Function::try_from(val)
             && let Ok(path_rid) = nova_vm::ecmascript::call_function(
                 agent,
@@ -453,7 +550,9 @@ fn ctx_stroke<'gc>(
     let first = args.get(0).unbind();
     if let Ok(obj) = Object::try_from(first) {
         let key = PropertyKey::from_static_str(agent, "getRid", gc.nogc()).unbind();
-        if let Ok(val) = obj.internal_get(agent, key, Value::from(obj), gc.reborrow()).unbind()
+        if let Ok(val) = obj
+            .internal_get(agent, key, Value::from(obj), gc.reborrow())
+            .unbind()
             && let Ok(func) = nova_vm::ecmascript::Function::try_from(val)
             && let Ok(path_rid) = nova_vm::ecmascript::call_function(
                 agent,
@@ -488,7 +587,13 @@ fn ctx_save<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_save)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_save,
+    )
 }
 
 fn ctx_restore<'gc>(
@@ -497,7 +602,13 @@ fn ctx_restore<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_restore)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_restore,
+    )
 }
 
 fn ctx_fill_text<'gc>(
@@ -515,7 +626,13 @@ fn ctx_stroke_text<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, CanvasExt::internal_canvas_stroke_text)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        CanvasExt::internal_canvas_stroke_text,
+    )
 }
 
 fn ctx_get_font<'gc>(
@@ -542,7 +659,13 @@ fn ctx_get_text_align<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, CanvasExt::internal_canvas_get_text_align)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        CanvasExt::internal_canvas_get_text_align,
+    )
 }
 
 fn ctx_set_text_align<'gc>(
@@ -551,7 +674,13 @@ fn ctx_set_text_align<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, CanvasExt::internal_canvas_set_text_align)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        CanvasExt::internal_canvas_set_text_align,
+    )
 }
 
 fn ctx_get_text_baseline<'gc>(
@@ -560,7 +689,13 @@ fn ctx_get_text_baseline<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, CanvasExt::internal_canvas_get_text_baseline)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        CanvasExt::internal_canvas_get_text_baseline,
+    )
 }
 
 fn ctx_set_text_baseline<'gc>(
@@ -569,7 +704,13 @@ fn ctx_set_text_baseline<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, CanvasExt::internal_canvas_set_text_baseline)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        CanvasExt::internal_canvas_set_text_baseline,
+    )
 }
 
 fn ctx_get_global_alpha<'gc>(
@@ -578,7 +719,13 @@ fn ctx_get_global_alpha<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, CanvasExt::internal_canvas_get_global_alpha)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        CanvasExt::internal_canvas_get_global_alpha,
+    )
 }
 
 fn ctx_set_global_alpha<'gc>(
@@ -587,7 +734,13 @@ fn ctx_set_global_alpha<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, CanvasExt::internal_canvas_set_global_alpha)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        CanvasExt::internal_canvas_set_global_alpha,
+    )
 }
 
 fn ctx_get_line_width<'gc>(
@@ -596,7 +749,13 @@ fn ctx_get_line_width<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, CanvasExt::internal_canvas_get_line_width)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        CanvasExt::internal_canvas_get_line_width,
+    )
 }
 
 fn ctx_set_line_width<'gc>(
@@ -605,7 +764,13 @@ fn ctx_set_line_width<'gc>(
     args: ArgumentsList,
     gc: GcScope<'gc, '_>,
 ) -> JsResult<'gc, Value<'gc>> {
-    forward_with_rid(agent, this, args, gc, crate::context2d::internal_canvas_set_line_width)
+    forward_with_rid(
+        agent,
+        this,
+        args,
+        gc,
+        crate::context2d::internal_canvas_set_line_width,
+    )
 }
 
 fn ctx_get_fill_style<'gc>(
@@ -645,12 +810,20 @@ fn ctx_set_fill_style<'gc>(
 ) -> JsResult<'gc, Value<'gc>> {
     let val = args.get(0).unbind();
     if val.is_string() || val.is_number() {
-        return forward_with_rid(agent, this, args, gc, CanvasExt::internal_canvas_set_fill_style);
+        return forward_with_rid(
+            agent,
+            this,
+            args,
+            gc,
+            CanvasExt::internal_canvas_set_fill_style,
+        );
     }
     let rid = extract_live_rid(agent, this, &gc)?;
     if let Ok(obj) = Object::try_from(val) {
         let key = PropertyKey::from_static_str(agent, "_fillRid", gc.nogc()).unbind();
-        if let Ok(fill_rid) = obj.internal_get(agent, key, Value::from(obj), gc.reborrow()).unbind()
+        if let Ok(fill_rid) = obj
+            .internal_get(agent, key, Value::from(obj), gc.reborrow())
+            .unbind()
             && fill_rid.is_number()
         {
             if let Ok(this_obj) = Object::try_from(this) {
@@ -723,7 +896,9 @@ fn ctx_set_stroke_style<'gc>(
     let rid = extract_live_rid(agent, this, &gc)?;
     if let Ok(obj) = Object::try_from(val) {
         let key = PropertyKey::from_static_str(agent, "_fillRid", gc.nogc()).unbind();
-        if let Ok(fill_rid) = obj.internal_get(agent, key, Value::from(obj), gc.reborrow()).unbind()
+        if let Ok(fill_rid) = obj
+            .internal_get(agent, key, Value::from(obj), gc.reborrow())
+            .unbind()
             && fill_rid.is_number()
         {
             if let Ok(this_obj) = Object::try_from(this) {
@@ -772,16 +947,65 @@ pub fn internal_canvas_install_native_ctx<'gc>(
         return Ok(Value::Undefined);
     };
     let scoped = proto.scope(agent, gc.nogc());
-    let _ = define_accessor(agent, scoped.get(agent), "_rid", Some(ctx_get_rid), None, &mut gc);
-    let _ = define_method(agent, scoped.get(agent), "fillRect", ctx_fill_rect, 4, &mut gc);
-    let _ = define_method(agent, scoped.get(agent), "strokeRect", ctx_stroke_rect, 4, &mut gc);
-    let _ = define_method(agent, scoped.get(agent), "clearRect", ctx_clear_rect, 4, &mut gc);
-    let _ = define_method(agent, scoped.get(agent), "beginPath", ctx_begin_path, 0, &mut gc);
-    let _ = define_method(agent, scoped.get(agent), "closePath", ctx_close_path, 0, &mut gc);
+    let _ = define_accessor(
+        agent,
+        scoped.get(agent),
+        "_rid",
+        Some(ctx_get_rid),
+        None,
+        &mut gc,
+    );
+    let _ = define_method(
+        agent,
+        scoped.get(agent),
+        "fillRect",
+        ctx_fill_rect,
+        4,
+        &mut gc,
+    );
+    let _ = define_method(
+        agent,
+        scoped.get(agent),
+        "strokeRect",
+        ctx_stroke_rect,
+        4,
+        &mut gc,
+    );
+    let _ = define_method(
+        agent,
+        scoped.get(agent),
+        "clearRect",
+        ctx_clear_rect,
+        4,
+        &mut gc,
+    );
+    let _ = define_method(
+        agent,
+        scoped.get(agent),
+        "beginPath",
+        ctx_begin_path,
+        0,
+        &mut gc,
+    );
+    let _ = define_method(
+        agent,
+        scoped.get(agent),
+        "closePath",
+        ctx_close_path,
+        0,
+        &mut gc,
+    );
     let _ = define_method(agent, scoped.get(agent), "moveTo", ctx_move_to, 2, &mut gc);
     let _ = define_method(agent, scoped.get(agent), "lineTo", ctx_line_to, 2, &mut gc);
     let _ = define_method(agent, scoped.get(agent), "rect", ctx_rect, 4, &mut gc);
-    let _ = define_method(agent, scoped.get(agent), "roundRect", ctx_round_rect, 5, &mut gc);
+    let _ = define_method(
+        agent,
+        scoped.get(agent),
+        "roundRect",
+        ctx_round_rect,
+        5,
+        &mut gc,
+    );
     let _ = define_method(agent, scoped.get(agent), "arc", ctx_arc, 5, &mut gc);
     let _ = define_method(agent, scoped.get(agent), "ellipse", ctx_ellipse, 7, &mut gc);
     let _ = define_method(
@@ -804,8 +1028,22 @@ pub fn internal_canvas_install_native_ctx<'gc>(
     let _ = define_method(agent, scoped.get(agent), "stroke", ctx_stroke, 0, &mut gc);
     let _ = define_method(agent, scoped.get(agent), "save", ctx_save, 0, &mut gc);
     let _ = define_method(agent, scoped.get(agent), "restore", ctx_restore, 0, &mut gc);
-    let _ = define_method(agent, scoped.get(agent), "fillText", ctx_fill_text, 3, &mut gc);
-    let _ = define_method(agent, scoped.get(agent), "strokeText", ctx_stroke_text, 3, &mut gc);
+    let _ = define_method(
+        agent,
+        scoped.get(agent),
+        "fillText",
+        ctx_fill_text,
+        3,
+        &mut gc,
+    );
+    let _ = define_method(
+        agent,
+        scoped.get(agent),
+        "strokeText",
+        ctx_stroke_text,
+        3,
+        &mut gc,
+    );
     let _ = define_accessor(
         agent,
         scoped.get(agent),

@@ -114,8 +114,7 @@ fn event_detail_to_js(
             let h = Value::from(Number::from_i64(agent, *height as i64, gc.nogc())).unbind();
             let sf = Value::from_f64(agent, *scale_factor, gc.nogc()).unbind();
             let _ = define_value_property(agent, scoped.get(agent).unbind(), "width", w, true, gc);
-            let _ =
-                define_value_property(agent, scoped.get(agent).unbind(), "height", h, true, gc);
+            let _ = define_value_property(agent, scoped.get(agent).unbind(), "height", h, true, gc);
             let _ = define_value_property(
                 agent,
                 scoped.get(agent).unbind(),
@@ -150,10 +149,8 @@ fn event_detail_to_js(
             let _ = define_value_property(agent, t, "which", wh_v, true, gc);
             let _ = define_value_property(agent, t, "location", loc_v, true, gc);
             let _ = define_value_property(agent, t, "altKey", Value::Boolean(*alt_key), true, gc);
-            let _ =
-                define_value_property(agent, t, "ctrlKey", Value::Boolean(*ctrl_key), true, gc);
-            let _ =
-                define_value_property(agent, t, "metaKey", Value::Boolean(*meta_key), true, gc);
+            let _ = define_value_property(agent, t, "ctrlKey", Value::Boolean(*ctrl_key), true, gc);
+            let _ = define_value_property(agent, t, "metaKey", Value::Boolean(*meta_key), true, gc);
             let _ =
                 define_value_property(agent, t, "shiftKey", Value::Boolean(*shift_key), true, gc);
             let _ = define_value_property(agent, t, "repeat", Value::Boolean(*repeat), true, gc);
@@ -186,10 +183,8 @@ fn event_detail_to_js(
             let _ = define_value_property(agent, t, "button", bv, true, gc);
             let _ = define_value_property(agent, t, "buttons", bsv, true, gc);
             let _ = define_value_property(agent, t, "altKey", Value::Boolean(*alt_key), true, gc);
-            let _ =
-                define_value_property(agent, t, "ctrlKey", Value::Boolean(*ctrl_key), true, gc);
-            let _ =
-                define_value_property(agent, t, "metaKey", Value::Boolean(*meta_key), true, gc);
+            let _ = define_value_property(agent, t, "ctrlKey", Value::Boolean(*ctrl_key), true, gc);
+            let _ = define_value_property(agent, t, "metaKey", Value::Boolean(*meta_key), true, gc);
             let _ =
                 define_value_property(agent, t, "shiftKey", Value::Boolean(*shift_key), true, gc);
         }
@@ -331,7 +326,14 @@ fn run_mainloop_step(
             .into();
         let scoped_ev = ev_obj.scope(agent, gc.nogc());
         let type_val = Value::from_static_str(agent, ev.kind, gc.nogc()).unbind();
-        let _ = define_value_property(agent, scoped_ev.get(agent).unbind(), "type", type_val, true, gc);
+        let _ = define_value_property(
+            agent,
+            scoped_ev.get(agent).unbind(),
+            "type",
+            type_val,
+            true,
+            gc,
+        );
         let _ = define_value_property(
             agent,
             scoped_ev.get(agent).unbind(),
@@ -340,7 +342,13 @@ fn run_mainloop_step(
             true,
             gc,
         );
-        dispatch_window_event(agent, ev.rid, ev.kind, Value::from(scoped_ev.get(agent)).unbind(), gc);
+        dispatch_window_event(
+            agent,
+            ev.rid,
+            ev.kind,
+            Value::from(scoped_ev.get(agent)).unbind(),
+            gc,
+        );
         if ev.kind == "close" {
             let host_data = agent
                 .get_host_data()
@@ -720,12 +728,7 @@ pub mod window_module {
 
         /// Request a new logical inner size for the window.
         #[js(name = "setSize")]
-        pub fn set_size(
-            self,
-            agent: &mut Agent,
-            width: u32,
-            height: u32,
-        ) -> Result<(), JsError> {
+        pub fn set_size(self, agent: &mut Agent, width: u32, height: u32) -> Result<(), JsError> {
             let host_data = agent
                 .get_host_data()
                 .downcast_ref::<ExtensionHostData>()
