@@ -8,7 +8,6 @@ on:
 permissions: {}
 
 env:
-  HOTPATH_BENCHMARK: performance
   HOTPATH_POLICY_PATH: ${{ github.workspace }}/hotpath/policy.toml
   HOTPATH_USER_METADATA: runner=Linux-X64,toolchain=nightly-2026-10-15,profile=hotpath,valgrind=3.26.0
   HOTPATH_OUTPUT_FORMAT: json
@@ -36,24 +35,57 @@ jobs:
         run: |
           cargo build --locked -q --profile hotpath -p andromeda --bin andromeda \
             --features hotpath-alloc,hotpath-cloud,hotpath-callgrind
-      - name: Run benchmark natively
-        env:
-          HOTPATH_OUTPUT_PATH: ${{ runner.temp }}/native.json
-        run: target/hotpath/andromeda run examples/performance.ts
-      - name: Run benchmark under Callgrind and upload the merged report
-        env:
-          HOTPATH_UPLOAD: fail-on-error
-          HOTPATH_UPLOAD_RESPONSE_PATH: ${{ github.workspace }}/upload.json
-          HOTPATH_OUTPUT_PATH: ${{ runner.temp }}/merged.json
-          HOTPATH_MERGE_REPORT: ${{ runner.temp }}/native.json
-          HOTPATH_CALLGRIND_OUT_FILE: ${{ runner.temp }}/callgrind.out.%p
+      - name: Run benchmarks and upload merged reports
         run: |
-          valgrind -q --tool=callgrind --instr-atstart=no \
-            --callgrind-out-file="$HOTPATH_CALLGRIND_OUT_FILE" \
-            target/hotpath/andromeda run examples/performance.ts
-          test -s "$HOTPATH_UPLOAD_RESPONSE_PATH"
-          jq -e '.meta.run == "merged" and (.functions_icount.data | length > 0) and (.functions_timing.data | length > 0) and (.meta.policy.source | type == "string" and length > 0)' \
-            "$HOTPATH_OUTPUT_PATH" > /dev/null
+          set -euo pipefail
+          benchmarks=(
+            "performance:examples/performance.ts"
+            "startup:benchmarks/startup.ts"
+            "url:benchmarks/url.ts"
+            "url-pattern:benchmarks/url_pattern.ts"
+            "blob-file:benchmarks/blob_file.ts"
+            "form-data:benchmarks/form_data.ts"
+            "console:benchmarks/console.ts"
+            "session-storage:benchmarks/session_storage.ts"
+            "local-storage:benchmarks/local_storage.ts"
+            "cache-storage:benchmarks/cache_storage.ts"
+            "web-locks:benchmarks/web_locks.ts"
+            "sqlite:benchmarks/sqlite.ts"
+            "fs:benchmarks/fs.ts"
+            "process:benchmarks/process.ts"
+            "transpile:benchmarks/transpile.ts"
+            "streams:benchmarks/streams.ts"
+          )
+
+          for entry in "${benchmarks[@]}"; do
+            name="${entry%%:*}"
+            script="${entry#*:}"
+            echo "::group::Benchmark ${name} (${script})"
+
+            native_out="${RUNNER_TEMP}/native-${name}.json"
+            merged_out="${RUNNER_TEMP}/merged-${name}.json"
+            upload_resp="${RUNNER_TEMP}/upload-${name}.json"
+            cg_out="${RUNNER_TEMP}/callgrind-${name}.out.%p"
+
+            HOTPATH_BENCHMARK="$name" \
+            HOTPATH_OUTPUT_PATH="$native_out" \
+              target/hotpath/andromeda run "$script" > /dev/null
+
+            HOTPATH_BENCHMARK="$name" \
+            HOTPATH_UPLOAD=fail-on-error \
+            HOTPATH_UPLOAD_RESPONSE_PATH="$upload_resp" \
+            HOTPATH_OUTPUT_PATH="$merged_out" \
+            HOTPATH_MERGE_REPORT="$native_out" \
+            HOTPATH_CALLGRIND_OUT_FILE="$cg_out" \
+              valgrind -q --tool=callgrind --instr-atstart=no \
+                --callgrind-out-file="$cg_out" \
+                target/hotpath/andromeda run "$script" > /dev/null
+
+            test -s "$upload_resp"
+            jq -e '.meta.run == "merged" and (.functions_icount.data | length > 0) and (.functions_timing.data | length > 0) and (.meta.policy.source | type == "string" and length > 0)' \
+              "$merged_out" > /dev/null
+            echo "::endgroup::"
+          done
 
   report:
     name: benchmark (pull request)
@@ -79,25 +111,58 @@ jobs:
         run: |
           cargo build --locked -q --profile hotpath -p andromeda --bin andromeda \
             --features hotpath-alloc,hotpath-cloud,hotpath-callgrind
-      - name: Run benchmark natively
-        env:
-          HOTPATH_OUTPUT_PATH: ${{ runner.temp }}/native.json
-        run: target/hotpath/andromeda run examples/performance.ts
-      - name: Run benchmark under Callgrind and write the merged report
-        env:
-          HOTPATH_OUTPUT_PATH: report.json
-          HOTPATH_MERGE_REPORT: ${{ runner.temp }}/native.json
-          HOTPATH_CALLGRIND_OUT_FILE: ${{ runner.temp }}/callgrind.out.%p
+      - name: Run benchmarks and write merged reports
         run: |
-          valgrind -q --tool=callgrind --instr-atstart=no \
-            --callgrind-out-file="$HOTPATH_CALLGRIND_OUT_FILE" \
-            target/hotpath/andromeda run examples/performance.ts
-          test -s "$HOTPATH_OUTPUT_PATH"
-          jq -e '.meta.run == "merged" and (.functions_icount.data | length > 0) and (.functions_timing.data | length > 0) and (.meta.policy.source | type == "string" and length > 0)' \
-            "$HOTPATH_OUTPUT_PATH" > /dev/null
+          set -euo pipefail
+          mkdir -p hotpath-reports
+          benchmarks=(
+            "performance:examples/performance.ts"
+            "startup:benchmarks/startup.ts"
+            "url:benchmarks/url.ts"
+            "url-pattern:benchmarks/url_pattern.ts"
+            "blob-file:benchmarks/blob_file.ts"
+            "form-data:benchmarks/form_data.ts"
+            "console:benchmarks/console.ts"
+            "session-storage:benchmarks/session_storage.ts"
+            "local-storage:benchmarks/local_storage.ts"
+            "cache-storage:benchmarks/cache_storage.ts"
+            "web-locks:benchmarks/web_locks.ts"
+            "sqlite:benchmarks/sqlite.ts"
+            "fs:benchmarks/fs.ts"
+            "process:benchmarks/process.ts"
+            "transpile:benchmarks/transpile.ts"
+            "streams:benchmarks/streams.ts"
+          )
+
+          for entry in "${benchmarks[@]}"; do
+            name="${entry%%:*}"
+            script="${entry#*:}"
+            echo "::group::Benchmark ${name} (${script})"
+
+            native_out="${RUNNER_TEMP}/native-${name}.json"
+            report_out="hotpath-reports/${name}.json"
+            cg_out="${RUNNER_TEMP}/callgrind-${name}.out.%p"
+
+            HOTPATH_BENCHMARK="$name" \
+            HOTPATH_OUTPUT_PATH="$native_out" \
+              target/hotpath/andromeda run "$script" > /dev/null
+
+            HOTPATH_BENCHMARK="$name" \
+            HOTPATH_OUTPUT_PATH="$report_out" \
+            HOTPATH_MERGE_REPORT="$native_out" \
+            HOTPATH_CALLGRIND_OUT_FILE="$cg_out" \
+              valgrind -q --tool=callgrind --instr-atstart=no \
+                --callgrind-out-file="$cg_out" \
+                target/hotpath/andromeda run "$script" > /dev/null
+
+            test -s "$report_out"
+            jq -e '.meta.run == "merged" and (.functions_icount.data | length > 0) and (.functions_timing.data | length > 0) and (.meta.policy.source | type == "string" and length > 0)' \
+              "$report_out" > /dev/null
+            echo "::endgroup::"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: hotpath-report
-          path: report.json
+          name: hotpath-reports
+          path: hotpath-reports
           retention-days: 1
           if-no-files-found: error

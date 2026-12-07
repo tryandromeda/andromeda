@@ -13,17 +13,92 @@ jobs:
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       actions: read
       id-token: write
       pull-requests: read
     concurrency:
-      group: hotpath-relay-performance-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      group: hotpath-relay-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: true
     steps:
       - uses: hotpath-rs/hotpath-relay@v1.0.0
         with:
           benchmark: performance
-          artifact_name: hotpath-report
-          report_file: report.json
+          artifact_name: hotpath-reports
+          report_file: performance.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: startup
+          artifact_name: hotpath-reports
+          report_file: startup.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: url
+          artifact_name: hotpath-reports
+          report_file: url.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: url-pattern
+          artifact_name: hotpath-reports
+          report_file: url-pattern.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: blob-file
+          artifact_name: hotpath-reports
+          report_file: blob-file.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: form-data
+          artifact_name: hotpath-reports
+          report_file: form-data.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: console
+          artifact_name: hotpath-reports
+          report_file: console.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: session-storage
+          artifact_name: hotpath-reports
+          report_file: session-storage.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: local-storage
+          artifact_name: hotpath-reports
+          report_file: local-storage.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: cache-storage
+          artifact_name: hotpath-reports
+          report_file: cache-storage.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: web-locks
+          artifact_name: hotpath-reports
+          report_file: web-locks.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: sqlite
+          artifact_name: hotpath-reports
+          report_file: sqlite.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: fs
+          artifact_name: hotpath-reports
+          report_file: fs.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: process
+          artifact_name: hotpath-reports
+          report_file: process.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: transpile
+          artifact_name: hotpath-reports
+          report_file: transpile.json
+      - uses: hotpath-rs/hotpath-relay@v1.0.0
+        with:
+          benchmark: streams
+          artifact_name: hotpath-reports
+          report_file: streams.json
