@@ -420,7 +420,7 @@ function stepBall(dt: number): boolean {
   return b.y - b.r <= HEIGHT;
 }
 
-// --- Render ----------------------------------------------------------------
+// Rendering
 
 function drawHeader() {
   ctx.fillStyle = COLORS.panel;

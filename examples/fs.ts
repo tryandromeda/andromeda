@@ -1,9 +1,4 @@
 // Basic file operations example for Andromeda
-// This file demonstrates the core filesystem capabilities of Andromeda
-
-// ----------------- WRITING FILES -----------------
-
-// Write the raven file
 import {
   copyFile,
   exists,
@@ -33,8 +28,6 @@ const binaryData = new Uint8Array([104, 101, 108, 108, 111]); // "hello" in ASCI
 await writeFile("binary.dat", binaryData);
 console.log("Binary data written to binary.dat");
 
-// ----------------- READING FILES -----------------
-
 // Read the poem back
 const readPoem = await readTextFile("raven.txt");
 console.log("Read from file:");
@@ -44,16 +37,12 @@ console.log(readPoem);
 const readBinary = await readFile("binary.dat");
 console.log("Read binary data:", readBinary);
 
-// ----------------- CHECKING FILE EXISTENCE -----------------
-
 // Check if files exist
 console.log("Does raven.txt exist?", await exists("raven.txt"));
 console.log(
   "Does nonexistent.txt exist?",
   await exists("nonexistent.txt"),
 );
-
-// ----------------- DIRECTORY OPERATIONS -----------------
 
 // Create a directory
 try {
@@ -72,8 +61,6 @@ console.log(
   "Directory listing not yet available - internal function not registered",
 );
 
-// ----------------- FILE OPERATIONS -----------------
-
 // Copy a file
 await copyFile("raven.txt", "raven_copy.txt");
 console.log("Copied raven.txt to raven_copy.txt");
@@ -84,8 +71,6 @@ console.log("Renamed raven_copy.txt to poe_poem.txt");
 
 console.log("File stats not yet available - internal function not registered");
 
-// ----------------- CLEANUP -----------------
-
 // Remove files
 await remove("binary.dat");
 console.log("Removed binary.dat");
@@ -94,7 +79,6 @@ console.log("Removed binary.dat");
 await removeAll("test_dir");
 console.log("Removed test_dir and its contents");
 
-// ----------------- DEMONSTRATION COMPLETE -----------------
 console.log("\nFile system operations demonstration complete!");
 console.log("Files remaining: raven.txt, poe_poem.txt");
 
