@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-ext-cache-storage",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anymap",
  "hotpath",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-cache-storage"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-canvas"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-command"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -276,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-console"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-cron"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -300,7 +300,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-crypto"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aes",
  "andromeda-core",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-fetch"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "brotli",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-ffi"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-file"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-fs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-ext-io",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-http"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "getrandom 0.4.2",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-io"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-local-storage"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-net"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "futures",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-process"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-sockets"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-ext-io",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-sqlite"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-streams"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "brotli",
@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-time"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-tls"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "hotpath",
@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-transpile"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-tty"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-ext-io",
@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-url"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ada-url",
  "andromeda-core",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-virtualfs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-ext-io",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-web"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-ext-file",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-web-locks"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native",
@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-webidl"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "hotpath",
@@ -574,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-window"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-ext-canvas",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-workers"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "hotpath",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-native"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "andromeda-core",
  "andromeda-native-macros",
@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-native-macros"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3373,7 +3373,7 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 [[package]]
 name = "nova_vm"
 version = "1.0.0"
-source = "git+https://github.com/load1n9/nova?rev=f4ec2c990309312612381978eef9abebd565d5df#f4ec2c990309312612381978eef9abebd565d5df"
+source = "git+https://github.com/load1n9/nova?rev=b10066b31f50402ba4d05277b82078916ba393e1#b10066b31f50402ba4d05277b82078916ba393e1"
 dependencies = [
  "ahash",
  "ecmascript_atomics",
@@ -5475,7 +5475,7 @@ dependencies = [
 [[package]]
 name = "small_string"
 version = "1.0.0"
-source = "git+https://github.com/load1n9/nova?rev=f4ec2c990309312612381978eef9abebd565d5df#f4ec2c990309312612381978eef9abebd565d5df"
+source = "git+https://github.com/load1n9/nova?rev=b10066b31f50402ba4d05277b82078916ba393e1#b10066b31f50402ba4d05277b82078916ba393e1"
 dependencies = [
  "wtf8",
 ]

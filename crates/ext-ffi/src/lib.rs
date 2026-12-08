@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+mod callbacks;
 mod core;
 
 use std::ffi::{CStr, CString};
@@ -14,6 +15,8 @@ use andromeda_native::prelude::*;
 use andromeda_native::{create_closure, define_value_property};
 use libffi::middle;
 use libloading::Library as LibloadingLibrary;
+use nova_vm::ecmascript::PromiseCapability;
+use nova_vm::engine::Global;
 use nova_vm::{
     ecmascript::{
         Agent, ArgumentsList, ArrayBuffer, BigInt, DataView, ExceptionType, InternalMethods,
@@ -61,57 +64,82 @@ impl PointerObject {
     }
 }
 
-/// Extract a raw data pointer and byte length from a JS TypedArray, DataView, or ArrayBuffer.
+fn buffer_bounds(
+    agent: &Agent,
+    value: Value,
+) -> Result<(ArrayBuffer<'static>, usize, usize), JsError> {
+    let (buffer, offset, length) = if let Ok(buffer) = ArrayBuffer::try_from(value) {
+        (buffer, 0, buffer.byte_length(agent))
+    } else if let Ok(view) = DataView::try_from(value) {
+        let buffer = view.viewed_array_buffer(agent);
+        if buffer.is_detached(agent) {
+            return Err(JsError::type_error("FFI buffer is detached"));
+        }
+        let offset = view.byte_offset(agent);
+        (
+            buffer,
+            offset,
+            view.byte_length(agent)
+                .unwrap_or_else(|| buffer.byte_length(agent).saturating_sub(offset)),
+        )
+    } else if let Ok(view) = TypedArray::try_from(value) {
+        let buffer = view.get_viewed_array_buffer(agent);
+        if buffer.is_detached(agent) {
+            return Err(JsError::type_error("FFI buffer is detached"));
+        }
+        let offset = view.byte_offset(agent);
+        (
+            buffer,
+            offset,
+            view.array_length(agent)
+                .map(|length| {
+                    length
+                        * match view {
+                            TypedArray::Int8Array(_)
+                            | TypedArray::Uint8Array(_)
+                            | TypedArray::Uint8ClampedArray(_) => 1,
+                            TypedArray::Int16Array(_) | TypedArray::Uint16Array(_) => 2,
+                            TypedArray::Int32Array(_)
+                            | TypedArray::Uint32Array(_)
+                            | TypedArray::Float32Array(_) => 4,
+                            TypedArray::Float64Array(_)
+                            | TypedArray::BigInt64Array(_)
+                            | TypedArray::BigUint64Array(_) => 8,
+                            #[allow(unreachable_patterns)]
+                            _ => 2,
+                        }
+                })
+                .unwrap_or_else(|| buffer.byte_length(agent).saturating_sub(offset)),
+        )
+    } else {
+        return Err(JsError::type_error(
+            "Expected a TypedArray, DataView, or ArrayBuffer",
+        ));
+    };
+    if buffer.is_detached(agent)
+        || offset
+            .checked_add(length)
+            .is_none_or(|end| end > buffer.byte_length(agent))
+    {
+        return Err(JsError::type_error(
+            "FFI buffer is detached or out of bounds",
+        ));
+    }
+    Ok((buffer.unbind(), offset, length))
+}
 fn extract_buffer_slice(agent: &Agent, value: Value) -> Result<(*const u8, usize), JsError> {
-    if let Ok(ab) = ArrayBuffer::try_from(value) {
-        let slice = ab.as_slice(agent);
-        return Ok((slice.as_ptr(), slice.len()));
-    }
-    if let Ok(dv) = DataView::try_from(value) {
-        let ab = dv.viewed_array_buffer(agent);
-        let offset = dv.byte_offset(agent);
-        let slice = ab.as_slice(agent);
-        let len = dv
-            .byte_length(agent)
-            .unwrap_or_else(|| slice.len().saturating_sub(offset));
-        return Ok((unsafe { slice.as_ptr().add(offset) }, len));
-    }
-    if let Ok(ta) = TypedArray::try_from(value) {
-        let ab = ta.get_viewed_array_buffer(agent);
-        let offset = ta.byte_offset(agent);
-        let slice = ab.as_slice(agent);
-        let len = slice.len().saturating_sub(offset);
-        return Ok((unsafe { slice.as_ptr().add(offset) }, len));
-    }
-    Err(JsError::type_error(
-        "Expected a TypedArray, DataView, or ArrayBuffer",
+    let (buffer, offset, length) = buffer_bounds(agent, value)?;
+    Ok((
+        buffer.as_slice(agent)[offset..offset + length].as_ptr(),
+        length,
     ))
 }
-
 fn extract_buffer_mut_slice<'a>(
     agent: &'a mut Agent,
     value: Value,
 ) -> Result<&'a mut [u8], JsError> {
-    if let Ok(ab) = ArrayBuffer::try_from(value) {
-        return Ok(ab.unbind().as_mut_slice(agent));
-    }
-    if let Ok(dv) = DataView::try_from(value) {
-        let ab = dv.viewed_array_buffer(agent).unbind();
-        let offset = dv.byte_offset(agent);
-        let explicit_len = dv.byte_length(agent);
-        let slice = ab.as_mut_slice(agent);
-        let len = explicit_len.unwrap_or_else(|| slice.len().saturating_sub(offset));
-        return Ok(&mut slice[offset..offset + len]);
-    }
-    if let Ok(ta) = TypedArray::try_from(value) {
-        let ab = ta.get_viewed_array_buffer(agent).unbind();
-        let offset = ta.byte_offset(agent);
-        let slice = ab.as_mut_slice(agent);
-        return Ok(&mut slice[offset..]);
-    }
-    Err(JsError::type_error(
-        "Expected a TypedArray, DataView, or ArrayBuffer",
-    ))
+    let (buffer, offset, length) = buffer_bounds(agent, value)?;
+    Ok(&mut buffer.as_mut_slice(agent)[offset..offset + length])
 }
 
 /// Static utility class
@@ -133,18 +161,18 @@ pub struct UnsafeFnPointer {
 /// Callback wrapper
 #[derive(Clone, Copy)]
 pub struct UnsafeCallback {
+    id: u64,
     addr: usize,
-    closed: bool,
 }
 
 /// Native dynamic library handle
 pub struct DynamicLibrary {
-    library: Arc<Mutex<Option<LibloadingLibrary>>>,
+    library: Arc<Mutex<Option<Arc<LibloadingLibrary>>>>,
 }
 
 /// Per-symbol closure state bound onto each callable function in `lib.symbols`.
 struct SymbolInvoker {
-    library: Arc<Mutex<Option<LibloadingLibrary>>>,
+    library: Arc<Mutex<Option<Arc<LibloadingLibrary>>>>,
     ptr: usize,
     definition: ForeignFunction,
 }
@@ -180,24 +208,32 @@ fn invoke_symbol_closure<'gc>(
         )
     };
 
-    let Ok(guard) = library.lock() else {
-        return Err(agent.throw_exception_with_static_message(
-            ExceptionType::Error,
-            "Failed to lock FFI library",
-            gc.into_nogc(),
-        ));
-    };
-    if guard.is_none() {
+    let lease = library
+        .lock()
+        .map_err(|_| {
+            agent.throw_exception_with_static_message(
+                ExceptionType::Error,
+                "Failed to lock FFI library",
+                gc.nogc(),
+            )
+        })
+        .map_err(Bindable::unbind)?
+        .clone();
+    let Some(lease) = lease else {
         return Err(agent.throw_exception_with_static_message(
             ExceptionType::Error,
             "Cannot call symbol on a closed DynamicLibrary",
             gc.into_nogc(),
         ));
-    }
-
-    let result =
-        call_ffi_with_js_args(agent, ptr_addr as *const c_void, &definition, args, &mut gc);
-    drop(guard);
+    };
+    let result = call_ffi_with_js_args(
+        agent,
+        ptr_addr as *const c_void,
+        &definition,
+        args,
+        &mut gc,
+        Some(lease),
+    );
     match result {
         Ok(val) => Ok(val.bind(gc.into_nogc())),
         Err(err) => Err(err.throw(agent, gc)),
@@ -307,7 +343,11 @@ fn parse_foreign_function_obj(
                 )
                 .unbind()
                 .map_err(|_| JsError::type_error("Failed to read parameter type"))?;
-            parameters.push(parse_native_type_value(agent, elem, gc)?);
+            let parameter = parse_native_type_value(agent, elem, gc)?;
+            if matches!(parameter, NativeType::Void) {
+                return Err(JsError::type_error("Function parameters cannot be void"));
+            }
+            parameters.push(parameter);
         }
     }
 
@@ -350,51 +390,51 @@ fn marshal_js_arg(
         }),
         NativeType::U8 => Ok(NativeValue {
             u8_value: u8::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected u8"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::I8 => Ok(NativeValue {
             i8_value: i8::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected i8"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::U16 => Ok(NativeValue {
             u16_value: u16::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected u16"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::I16 => Ok(NativeValue {
             i16_value: i16::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected i16"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::U32 => Ok(NativeValue {
             u32_value: u32::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected u32"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::I32 => Ok(NativeValue {
             i32_value: i32::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected i32"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::U64 => Ok(NativeValue {
             u64_value: u64::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected u64"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::I64 => Ok(NativeValue {
             i64_value: i64::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected i64"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::USize => Ok(NativeValue {
             usize_value: usize::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected usize"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::ISize => Ok(NativeValue {
             isize_value: isize::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected isize"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::F32 => Ok(NativeValue {
             f32_value: f32::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected f32"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::F64 => Ok(NativeValue {
             f64_value: f64::from_js(agent, value, gc.reborrow())
-                .map_err(|_| JsError::type_error("Expected f64"))?,
+                .map_err(|error| JsError::value(error.value().unbind()))?,
         }),
         NativeType::Pointer | NativeType::Function(_) | NativeType::Struct(_) => {
             let addr = PointerObject::from_value(agent, value)?.unwrap_or(0);
@@ -416,34 +456,12 @@ fn marshal_js_arg(
     }
 }
 
-fn call_ffi_with_js_args(
-    agent: &mut Agent,
-    fn_ptr: *const c_void,
-    def: &ForeignFunction,
-    args: ArgumentsList,
-    gc: &mut GcScope<'_, '_>,
-) -> Result<Value<'static>, JsError> {
-    if fn_ptr.is_null() {
-        return Err(JsError::type_error("Cannot call null function pointer"));
-    }
-    if args.len() < def.parameters.len() {
-        return Err(JsError::type_error(format!(
-            "Expected {} arguments, got {}",
-            def.parameters.len(),
-            args.len()
-        )));
-    }
-
-    let mut native_args = Vec::with_capacity(def.parameters.len());
-    for (idx, param_ty) in def.parameters.iter().enumerate() {
-        native_args.push(marshal_js_arg(agent, args.get(idx), param_ty, gc)?);
-    }
-
+fn invoke_native(fn_ptr: usize, def: &ForeignFunction, native_args: &[NativeValue]) -> NativeValue {
     let ffi_arg_types: Vec<middle::Type> =
         def.parameters.iter().map(NativeType::to_ffi_type).collect();
     let ffi_ret_type = def.result.to_ffi_type();
     let cif = middle::Cif::new(ffi_arg_types, ffi_ret_type);
-    let code_ptr = middle::CodePtr::from_ptr(fn_ptr);
+    let code_ptr = middle::CodePtr::from_ptr(fn_ptr as *const c_void);
 
     let ffi_args: Vec<middle::Arg> = native_args
         .iter()
@@ -472,75 +490,349 @@ fn call_ffi_with_js_args(
         })
         .collect();
 
-    let result = unsafe {
+    unsafe {
         match def.result {
             NativeType::Void => {
                 cif.call::<()>(code_ptr, &ffi_args);
-                Value::Undefined
+                NativeValue::zero()
             }
-            NativeType::Bool => {
-                let r: u8 = cif.call(code_ptr, &ffi_args);
-                Value::Boolean(r != 0)
-            }
+            NativeType::Bool => NativeValue {
+                u8_value: cif.call::<u8>(code_ptr, &ffi_args),
+            },
+            NativeType::U8 => NativeValue {
+                u8_value: cif.call::<u8>(code_ptr, &ffi_args),
+            },
+            NativeType::I8 => NativeValue {
+                i8_value: cif.call::<i8>(code_ptr, &ffi_args),
+            },
+            NativeType::U16 => NativeValue {
+                u16_value: cif.call::<u16>(code_ptr, &ffi_args),
+            },
+            NativeType::I16 => NativeValue {
+                i16_value: cif.call::<i16>(code_ptr, &ffi_args),
+            },
+            NativeType::U32 => NativeValue {
+                u32_value: cif.call::<u32>(code_ptr, &ffi_args),
+            },
+            NativeType::I32 => NativeValue {
+                i32_value: cif.call::<i32>(code_ptr, &ffi_args),
+            },
+            NativeType::U64 => NativeValue {
+                u64_value: cif.call::<u64>(code_ptr, &ffi_args),
+            },
+            NativeType::I64 => NativeValue {
+                i64_value: cif.call::<i64>(code_ptr, &ffi_args),
+            },
+            NativeType::USize => NativeValue {
+                usize_value: cif.call::<usize>(code_ptr, &ffi_args),
+            },
+            NativeType::ISize => NativeValue {
+                isize_value: cif.call::<isize>(code_ptr, &ffi_args),
+            },
+            NativeType::F32 => NativeValue {
+                f32_value: cif.call::<f32>(code_ptr, &ffi_args),
+            },
+            NativeType::F64 => NativeValue {
+                f64_value: cif.call::<f64>(code_ptr, &ffi_args),
+            },
+            _ => NativeValue {
+                pointer: cif.call::<*mut c_void>(code_ptr, &ffi_args),
+            },
+        }
+    }
+}
+
+fn native_to_js(
+    agent: &mut Agent,
+    value: NativeValue,
+    ty: &NativeType,
+    gc: &mut GcScope<'_, '_>,
+) -> Result<Value<'static>, JsError> {
+    Ok(unsafe {
+        match ty {
+            NativeType::Void => Value::Undefined,
+            NativeType::Bool => Value::Boolean(value.u8_value != 0),
             NativeType::U8 => {
-                let r: u8 = cif.call(code_ptr, &ffi_args);
-                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+                Value::from(Number::from_i64(agent, value.u8_value as i64, gc.nogc())).unbind()
             }
             NativeType::I8 => {
-                let r: i8 = cif.call(code_ptr, &ffi_args);
-                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+                Value::from(Number::from_i64(agent, value.i8_value as i64, gc.nogc())).unbind()
             }
             NativeType::U16 => {
-                let r: u16 = cif.call(code_ptr, &ffi_args);
-                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+                Value::from(Number::from_i64(agent, value.u16_value as i64, gc.nogc())).unbind()
             }
             NativeType::I16 => {
-                let r: i16 = cif.call(code_ptr, &ffi_args);
-                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+                Value::from(Number::from_i64(agent, value.i16_value as i64, gc.nogc())).unbind()
             }
             NativeType::U32 => {
-                let r: u32 = cif.call(code_ptr, &ffi_args);
-                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+                Value::from(Number::from_i64(agent, value.u32_value as i64, gc.nogc())).unbind()
             }
             NativeType::I32 => {
-                let r: i32 = cif.call(code_ptr, &ffi_args);
-                Value::from(Number::from_i64(agent, r as i64, gc.nogc())).unbind()
+                Value::from(Number::from_i64(agent, value.i32_value as i64, gc.nogc())).unbind()
             }
-            NativeType::U64 => {
-                let r: u64 = cif.call(code_ptr, &ffi_args);
-                Value::from(BigInt::from_u64(agent, r)).unbind()
-            }
-            NativeType::I64 => {
-                let r: i64 = cif.call(code_ptr, &ffi_args);
-                Value::from(BigInt::from_i64(agent, r)).unbind()
-            }
+            NativeType::U64 => Value::from(BigInt::from_u64(agent, value.u64_value)).unbind(),
+            NativeType::I64 => Value::from(BigInt::from_i64(agent, value.i64_value)).unbind(),
             NativeType::USize => {
-                let r: usize = cif.call(code_ptr, &ffi_args);
-                Value::from(BigInt::from_u64(agent, r as u64)).unbind()
+                Value::from(BigInt::from_u64(agent, value.usize_value as u64)).unbind()
             }
             NativeType::ISize => {
-                let r: isize = cif.call(code_ptr, &ffi_args);
-                Value::from(BigInt::from_i64(agent, r as i64)).unbind()
+                Value::from(BigInt::from_i64(agent, value.isize_value as i64)).unbind()
             }
-            NativeType::F32 => {
-                let r: f32 = cif.call(code_ptr, &ffi_args);
-                Value::from_f64(agent, r as f64, gc.nogc()).unbind()
-            }
-            NativeType::F64 => {
-                let r: f64 = cif.call(code_ptr, &ffi_args);
-                Value::from_f64(agent, r, gc.nogc()).unbind()
-            }
-            NativeType::Pointer
-            | NativeType::Buffer
-            | NativeType::Function(_)
-            | NativeType::Struct(_) => {
-                let r: *mut c_void = cif.call(code_ptr, &ffi_args);
-                PointerObject::to_js_opt(r as usize, agent, gc)
+            NativeType::F32 => Value::from_f64(agent, value.f32_value as f64, gc.nogc()).unbind(),
+            NativeType::F64 => Value::from_f64(agent, value.f64_value, gc.nogc()).unbind(),
+            _ => PointerObject::to_js_opt(value.pointer as usize, agent, gc),
+        }
+    })
+}
+
+fn call_ffi_with_js_args(
+    agent: &mut Agent,
+    fn_ptr: *const c_void,
+    def: &ForeignFunction,
+    args: ArgumentsList,
+    gc: &mut GcScope<'_, '_>,
+    library: Option<Arc<LibloadingLibrary>>,
+) -> Result<Value<'static>, JsError> {
+    if fn_ptr.is_null() {
+        return Err(JsError::type_error("Cannot call null function pointer"));
+    }
+    if args.len() < def.parameters.len() {
+        return Err(JsError::type_error(format!(
+            "Expected {} arguments, got {}",
+            def.parameters.len(),
+            args.len()
+        )));
+    }
+    let roots: Vec<_> = (0..args.len())
+        .map(|index| Global::new(agent, args.get(index).unbind()))
+        .collect();
+    let mut native_args = Vec::with_capacity(def.parameters.len());
+    for (index, ty) in def.parameters.iter().enumerate() {
+        let value = roots[index].get(agent, gc.nogc());
+        match marshal_js_arg(agent, value, ty, gc) {
+            Ok(value) => native_args.push(value),
+            Err(error) => {
+                for root in roots {
+                    root.take(agent);
+                }
+                return Err(error);
             }
         }
-    };
+    }
+    for (index, ty) in def.parameters.iter().enumerate() {
+        if matches!(ty, NativeType::Buffer) {
+            let value = roots[index].get(agent, gc.nogc());
+            match marshal_js_arg(agent, value, ty, gc) {
+                Ok(value) => native_args[index] = value,
+                Err(error) => {
+                    for root in roots {
+                        root.take(agent);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+    }
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let pins = callbacks::pins(agent);
+    if def.nonblocking {
+        return start_nonblocking(
+            agent,
+            fn_ptr as usize,
+            def.clone(),
+            native_args,
+            roots,
+            pins,
+            library,
+            errors,
+            gc,
+        );
+    }
+    let operation = callbacks::Operation::new(pins, &errors);
+    let result = callbacks::with_frame(agent, gc, errors.clone(), || {
+        invoke_native(fn_ptr as usize, def, &native_args)
+    });
+    drop(operation);
+    callbacks::collect_retired(agent);
+    drop(library);
+    for root in roots {
+        root.take(agent);
+    }
+    if let Some(error) = callbacks::take_error(agent, &errors) {
+        return Err(error);
+    }
+    native_to_js(agent, result, &def.result, gc)
+}
 
-    Ok(result)
+struct TaskGuard(Arc<std::sync::atomic::AtomicU32>);
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+struct BufferCopy {
+    index: usize,
+    bytes: Vec<u8>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_nonblocking(
+    agent: &mut Agent,
+    address: usize,
+    definition: ForeignFunction,
+    mut arguments: Vec<NativeValue>,
+    roots: Vec<Global<Value<'static>>>,
+    pins: Vec<Arc<callbacks::Executable>>,
+    library: Option<Arc<LibloadingLibrary>>,
+    errors: callbacks::Errors,
+    gc: &mut GcScope<'_, '_>,
+) -> Result<Value<'static>, JsError> {
+    let mut buffers: Vec<BufferCopy> = Vec::new();
+    let mut backings = Vec::new();
+    for (index, ty) in definition.parameters.iter().enumerate() {
+        if !matches!(ty, NativeType::Buffer) {
+            continue;
+        }
+        let value = roots[index].get(agent, gc.nogc());
+        if value.is_null() || value.is_undefined() {
+            continue;
+        }
+        let (backing, offset, _) = buffer_bounds(agent, value)?;
+        let group = if let Some(group) = backings.iter().position(|previous| *previous == backing) {
+            group
+        } else {
+            backings.push(backing);
+            buffers.push(BufferCopy {
+                index,
+                bytes: backing.as_slice(agent).to_vec(),
+            });
+            buffers.len() - 1
+        };
+        arguments[index] = NativeValue {
+            pointer: unsafe { buffers[group].bytes.as_mut_ptr().add(offset) }.cast(),
+        };
+    }
+    let capability = PromiseCapability::new(agent, gc.nogc());
+    let promise = Global::new(agent, Value::from(capability.promise()).unbind());
+    let host = agent
+        .get_host_data()
+        .downcast_ref::<andromeda_core::ExtensionHostData>()
+        .unwrap();
+    let proxy = host.event_loop_proxy();
+    let counter = host.macro_task_count.clone();
+    counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let guard = TaskGuard(counter);
+    let return_value = Value::from(capability.promise()).unbind();
+    let operation = callbacks::Operation::new(pins, &errors);
+    let retained = Arc::new(Mutex::new(Some((promise, roots))));
+    let retained_for_thread = retained.clone();
+    let spawned = std::thread::Builder::new()
+        .name("andromeda-ffi".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                callbacks::with_background_frame(errors.clone(), || {
+                    invoke_native(address, &definition, &arguments)
+                })
+            }));
+            let _ = proxy.post(move |context| {
+                let _guard = guard;
+                let _library = library;
+                let operation = operation;
+                let Some((promise, roots)) = retained_for_thread.lock().unwrap().take() else {
+                    return;
+                };
+                context
+                    .agent
+                    .run_in_realm(context.realm_root, |agent, mut gc| {
+                        drop(operation);
+                        callbacks::collect_retired(agent);
+                        let promise = promise.take(agent);
+                        let Value::Promise(promise) = promise else {
+                            return;
+                        };
+                        let capability = PromiseCapability::from_promise(promise, false);
+                        let outcome = (|| {
+                            let mut result = result;
+                            let mut copy_error = None;
+                            for buffer in buffers {
+                                let target = roots[buffer.index].get(agent, gc.nogc());
+                                let target =
+                                    buffer_bounds(agent, target).and_then(|(backing, _, _)| {
+                                        if backing.byte_length(agent) != buffer.bytes.len() {
+                                            Err(JsError::type_error(
+                                                "FFI buffer was resized during a native call",
+                                            ))
+                                        } else {
+                                            Ok(backing)
+                                        }
+                                    });
+                                let target = match target {
+                                    Ok(backing) => backing.as_mut_slice(agent),
+                                    Err(error) => {
+                                        copy_error = Some(error);
+                                        continue;
+                                    }
+                                };
+                                if matches!(
+                                    definition.result,
+                                    NativeType::Pointer | NativeType::Buffer
+                                ) && let Ok(value) = &mut result
+                                {
+                                    let pointer = unsafe { value.pointer } as usize;
+                                    let start = buffer.bytes.as_ptr() as usize;
+                                    if pointer != 0
+                                        && pointer >= start
+                                        && pointer - start <= buffer.bytes.len()
+                                    {
+                                        value.pointer =
+                                            unsafe { target.as_mut_ptr().add(pointer - start) }
+                                                .cast();
+                                    }
+                                }
+                                target.copy_from_slice(&buffer.bytes);
+                            }
+                            if let Some(error) = callbacks::take_error(agent, &errors) {
+                                return Err(error);
+                            }
+                            if let Some(error) = copy_error {
+                                return Err(error);
+                            }
+                            match result {
+                                Ok(value) => {
+                                    native_to_js(agent, value, &definition.result, &mut gc)
+                                }
+                                Err(_) => Err(JsError::error("Native FFI call panicked")),
+                            }
+                        })();
+                        for root in roots {
+                            root.take(agent);
+                        }
+                        match outcome {
+                            Ok(value) => capability.resolve(agent, value, gc),
+                            Err(error) => {
+                                let error = error.throw(agent, gc.reborrow()).value().unbind();
+                                capability.reject(agent, error, gc.nogc());
+                            }
+                        }
+                    });
+            });
+        });
+    if let Err(error) = spawned
+        && let Some((promise, roots)) = retained.lock().unwrap().take()
+    {
+        for root in roots {
+            root.take(agent);
+        }
+        let Value::Promise(promise) = promise.take(agent) else {
+            unreachable!()
+        };
+        let error = JsError::error(format!("Could not start native call {error}"))
+            .throw(agent, gc.reborrow())
+            .value()
+            .unbind();
+        PromiseCapability::from_promise(promise, false).reject(agent, error, gc.nogc());
+    }
+    Ok(return_value)
 }
 
 #[native_module("andromeda:ffi")]
@@ -810,6 +1102,7 @@ pub mod ffi_module {
                 &self.definition,
                 args,
                 gc,
+                None,
             )
         }
     }
@@ -821,37 +1114,75 @@ pub mod ffi_module {
             agent: &mut Agent,
             gc: &mut GcScope<'_, '_>,
             definition: Object<'static>,
-            _callback: Value<'static>,
+            callback: Value<'static>,
         ) -> Result<Self, JsError> {
-            let _def = parse_foreign_function_obj(agent, definition, gc)?;
-            Ok(Self {
-                addr: 0x1000,
-                closed: false,
-            })
+            let callback = callback.scope(agent, gc.nogc());
+            let original = definition.scope(agent, gc.nogc());
+            let definition = parse_foreign_function_obj(agent, original.get(agent), gc)?;
+            callbacks::create(
+                agent,
+                definition,
+                Value::from(original.get(agent)).unbind(),
+                callback.get(agent),
+                gc,
+            )
         }
-
+        #[js(name = "threadSafe")]
+        pub fn thread_safe(
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            definition: Object<'static>,
+            callback: Value<'static>,
+        ) -> Result<JsClassInstance<Self>, JsError> {
+            let instance = Self::new(agent, gc, definition, callback)?;
+            callbacks::reference(agent, instance.id, true)?;
+            Ok(JsClassInstance(instance))
+        }
+        #[getter]
+        pub fn definition(
+            self,
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            this: Value<'static>,
+        ) -> Value<'static> {
+            callbacks::retain_metadata(agent, self.id, this, gc);
+            let Value::EmbedderObject(object) = this else {
+                unreachable!()
+            };
+            object.get_internal_value(agent, 0)
+        }
+        #[getter]
+        pub fn callback(
+            self,
+            agent: &mut Agent,
+            gc: &mut GcScope<'_, '_>,
+            this: Value<'static>,
+        ) -> Value<'static> {
+            callbacks::retain_metadata(agent, self.id, this, gc);
+            let Value::EmbedderObject(object) = this else {
+                unreachable!()
+            };
+            object.get_internal_value(agent, 1)
+        }
         #[getter]
         pub fn pointer(self, agent: &mut Agent, gc: &mut GcScope<'_, '_>) -> Value<'static> {
-            if self.closed {
-                Value::Null
-            } else {
+            if callbacks::is_open(agent, self.id) {
                 PointerObject::to_js_opt(self.addr, agent, gc)
+            } else {
+                Value::Null
             }
         }
-
         #[js(name = "ref")]
-        pub fn ref_cb(&self) -> u32 {
-            1
+        pub fn ref_cb(self, agent: &Agent) -> Result<u32, JsError> {
+            callbacks::reference(agent, self.id, true)
         }
-
         #[js(name = "unref")]
-        pub fn unref_cb(&self) -> u32 {
-            0
+        pub fn unref_cb(self, agent: &Agent) -> Result<u32, JsError> {
+            callbacks::reference(agent, self.id, false)
         }
-
-        pub fn close(&mut self) {
-            self.closed = true;
-            self.addr = 0;
+        pub fn close(self, agent: &mut Agent, gc: &mut GcScope<'_, '_>, this: Value<'static>) {
+            callbacks::retain_metadata(agent, self.id, this, gc);
+            callbacks::close(agent, self.id);
         }
     }
 
@@ -873,7 +1204,7 @@ pub mod ffi_module {
     ) -> Result<Value<'static>, JsError> {
         let lib = unsafe { LibloadingLibrary::new(&filename) }
             .map_err(|e| JsError::error(format!("Failed to open library '{filename}': {e}")))?;
-        let library = Arc::new(Mutex::new(Some(lib)));
+        let library = Arc::new(Mutex::new(Some(Arc::new(lib))));
 
         let scoped_def = symbols_def.scope(agent, gc.nogc());
         let keys = scoped_def

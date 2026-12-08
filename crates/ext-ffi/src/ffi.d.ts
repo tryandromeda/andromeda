@@ -99,6 +99,12 @@ declare module "andromeda:ffi" {
       definition: ForeignFunction,
       callback: (...parameters: unknown[]) => unknown,
     );
+    readonly definition: ForeignFunction;
+    readonly callback: (...parameters: unknown[]) => unknown;
+    static threadSafe(
+      definition: ForeignFunction,
+      callback: (...parameters: unknown[]) => unknown,
+    ): UnsafeCallback;
     readonly pointer: PointerValue;
     ref(): number;
     unref(): number;
