@@ -2370,11 +2370,11 @@ async function httpTransportFetch(
   );
   const reqHex = bytesToHex(reqBytes);
 
-  // At most two attempts: a dead reused connection is retried once fresh
+  // At most two attempts so a dead reused connection is retried once fresh.
   for (let attempt = 1; attempt <= 2; attempt++) {
     let rid: string | null = null;
     let reused = false;
-    if (poolable) {
+    if (poolable && attempt === 1) {
       const pooled = (globalThis as any).__poolAcquire?.(origin);
       if (pooled) {
         rid = pooled;
