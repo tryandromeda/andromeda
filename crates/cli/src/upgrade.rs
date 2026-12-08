@@ -367,19 +367,41 @@ fn install_binary_unix(
     current_exe: &Path,
     backup_path: &Path,
 ) -> CliResult<()> {
-    fs::write(current_exe, binary_data)
+    // Write to a sibling temp file and rename so the OS allocates a fresh inode.
+    // Overwriting in place invalidates the cached Mach-O code signature on macOS
+    // arm64 and fails with ETXTBSY on Linux.
+    let parent = current_exe.parent().ok_or_else(|| {
+        upgrade_err(
+            "locate_parent",
+            "Could not determine parent directory of executable",
+            None::<std::io::Error>,
+        )
+    })?;
+    let temp_path = parent.join(format!(".andromeda.upgrade.{}.tmp", std::process::id()));
+
+    fs::write(&temp_path, binary_data)
         .map_err(|e| upgrade_err("write_binary", e.to_string(), Some(e)))?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(current_exe)
-            .map_err(|e| upgrade_err("read_perms", e.to_string(), Some(e)))?
+        let mut perms = fs::metadata(&temp_path)
+            .map_err(|e| {
+                let _ = fs::remove_file(&temp_path);
+                upgrade_err("read_perms", e.to_string(), Some(e))
+            })?
             .permissions();
         perms.set_mode(0o755);
-        fs::set_permissions(current_exe, perms)
-            .map_err(|e| upgrade_err("set_perms", e.to_string(), Some(e)))?;
+        fs::set_permissions(&temp_path, perms).map_err(|e| {
+            let _ = fs::remove_file(&temp_path);
+            upgrade_err("set_perms", e.to_string(), Some(e))
+        })?;
     }
+
+    fs::rename(&temp_path, current_exe).map_err(|e| {
+        let _ = fs::remove_file(&temp_path);
+        upgrade_err("replace_binary", e.to_string(), Some(e))
+    })?;
 
     fs::remove_file(backup_path).ok();
 

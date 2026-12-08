@@ -133,10 +133,38 @@ fn install_andromeda(args: InstallArgs) -> CliResult<()> {
     print_info("Downloading Andromeda binary...");
     let binary_data = download_file(&download_url, args.verbose)?;
 
-    // Install binary
+    // Write to a sibling temp file and rename so macOS arm64 gets a fresh inode
+    // and code signature cache entry when replacing an existing binary.
     print_info("Installing binary...");
-    fs::write(&binary_path, binary_data)
+    let temp_path = install_dir.join(format!(".andromeda.install.{}.tmp", std::process::id()));
+    fs::write(&temp_path, binary_data)
         .map_err(|e| CliError::runtime_error_simple(format!("IO error: {}", e)))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&temp_path)
+            .map_err(|e| {
+                let _ = fs::remove_file(&temp_path);
+                CliError::runtime_error_simple(format!("IO error: {}", e))
+            })?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&temp_path, perms).map_err(|e| {
+            let _ = fs::remove_file(&temp_path);
+            CliError::runtime_error_simple(format!("IO error: {}", e))
+        })?;
+    }
+
+    #[cfg(windows)]
+    if binary_path.exists() {
+        let _ = fs::remove_file(&binary_path);
+    }
+
+    fs::rename(&temp_path, &binary_path).map_err(|e| {
+        let _ = fs::remove_file(&temp_path);
+        CliError::runtime_error_simple(format!("IO error: {}", e))
+    })?;
 
     print_success(&format!(
         "Andromeda installed to: {}",
