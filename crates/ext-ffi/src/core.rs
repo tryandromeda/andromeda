@@ -77,6 +77,7 @@ impl NativeType {
 
 /// Intermediate format for translating between NativeType and Nova VM values.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub union NativeValue {
     pub void_value: (),
     pub bool_value: bool,
@@ -116,4 +117,13 @@ pub struct ForeignFunction {
     pub result: NativeType,
     pub nonblocking: bool,
     pub optional: bool,
+}
+
+// Native values contain only ABI scalars and unowned addresses.
+unsafe impl Send for NativeValue {}
+
+impl NativeValue {
+    pub fn zero() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
 }

@@ -91,12 +91,11 @@ jobs:
             asset-name: andromeda-linux-amd64
             installer-name: andromeda-installer-linux-amd64
 
-          # Cross-compile for Linux ARM64.
-          - os: ubuntu-24.04
+          # Linux (ARM64)
+          - os: ubuntu-24.04-arm
             rust-target: aarch64-unknown-linux-gnu
             asset-name: andromeda-linux-arm64
             installer-name: andromeda-installer-linux-arm64
-            cross-compile: true
 
           # macOS (Intel)
           - os: macos-15-intel
@@ -131,22 +130,14 @@ jobs:
           toolchain: "nightly-2026-10-15"
           targets: ${{ matrix.rust-target }}
 
-      - name: Install cross-compilation dependencies
-        if: matrix.cross-compile
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross pkg-config
-
       - name: Build
         id: build-main
-        continue-on-error: true
         run: |
           cargo build --release --target ${{ matrix.rust-target }} --manifest-path ./crates/cli/Cargo.toml
           cargo build --bin andromeda-installer --release --target ${{ matrix.rust-target }} --manifest-path ./crates/cli/Cargo.toml
         env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-          PKG_CONFIG_ALLOW_CROSS: 1
+          CXX_aarch64_pc_windows_msvc: clang-cl
+          CXXFLAGS_aarch64_pc_windows_msvc: --target=aarch64-pc-windows-msvc
           MACOSX_DEPLOYMENT_TARGET: ${{ runner.os == 'macOS' && '14.0' || '' }}
           RUSTFLAGS: ${{ runner.os == 'macOS' && '-C link-arg=-mmacosx-version-min=14.0' || '' }}
 

@@ -6,41 +6,41 @@ members = ["crates/*", "tests"]
 edition = "2024"
 license = "Mozilla Public License 2.0"
 repository = "https://github.com/tryandromeda/andromeda"
-version = "0.2.1"
+version = "0.2.2"
 
 [workspace.dependencies]
 andromeda-core = { path = "crates/core" }
-andromeda-native = { version = "0.2.1", path = "crates/native" }
-andromeda-native-macros = { version = "0.2.1", path = "crates/native-macros" }
-andromeda-ext-cache-storage = { version = "0.2.1", path = "crates/ext-cache-storage" }
-andromeda-ext-canvas = { version = "0.2.1", path = "crates/ext-canvas" }
-andromeda-ext-command = { version = "0.2.1", path = "crates/ext-command" }
-andromeda-ext-console = { version = "0.2.1", path = "crates/ext-console" }
-andromeda-ext-cron = { version = "0.2.1", path = "crates/ext-cron" }
-andromeda-ext-crypto = { version = "0.2.1", path = "crates/ext-crypto" }
-andromeda-ext-fetch = { version = "0.2.1", path = "crates/ext-fetch" }
-andromeda-ext-ffi = { version = "0.2.1", path = "crates/ext-ffi" }
-andromeda-ext-file = { version = "0.2.1", path = "crates/ext-file" }
-andromeda-ext-fs = { version = "0.2.1", path = "crates/ext-fs" }
-andromeda-ext-http = { version = "0.2.1", path = "crates/ext-http" }
-andromeda-ext-local-storage = { version = "0.2.1", path = "crates/ext-local-storage" }
-andromeda-ext-net = { version = "0.2.1", path = "crates/ext-net" }
-andromeda-ext-process = { version = "0.2.1", path = "crates/ext-process" }
-andromeda-ext-sockets = { version = "0.2.1", path = "crates/ext-sockets" }
-andromeda-ext-sqlite = { version = "0.2.1", path = "crates/ext-sqlite" }
-andromeda-ext-streams = { version = "0.2.1", path = "crates/ext-streams" }
-andromeda-ext-time = { version = "0.2.1", path = "crates/ext-time" }
-andromeda-ext-tls = { version = "0.2.1", path = "crates/ext-tls" }
-andromeda-ext-transpile = { version = "0.2.1", path = "crates/ext-transpile" }
-andromeda-ext-tty = { version = "0.2.1", path = "crates/ext-tty" }
-andromeda-ext-url = { version = "0.2.1", path = "crates/ext-url" }
-andromeda-ext-virtualfs = { version = "0.2.1", path = "crates/ext-virtualfs" }
-andromeda-ext-web = { version = "0.2.1", path = "crates/ext-web" }
-andromeda-ext-web-locks = { version = "0.2.1", path = "crates/ext-web-locks" }
-andromeda-ext-webidl = { version = "0.2.1", path = "crates/ext-webidl" }
-andromeda-ext-window = { version = "0.2.1", path = "crates/ext-window" }
-andromeda-ext-workers = { version = "0.2.1", path = "crates/ext-workers" }
-andromeda-ext-io = { version = "0.2.1", path = "crates/ext-io" }
+andromeda-native = { version = "0.2.2", path = "crates/native" }
+andromeda-native-macros = { version = "0.2.2", path = "crates/native-macros" }
+andromeda-ext-cache-storage = { version = "0.2.2", path = "crates/ext-cache-storage" }
+andromeda-ext-canvas = { version = "0.2.2", path = "crates/ext-canvas" }
+andromeda-ext-command = { version = "0.2.2", path = "crates/ext-command" }
+andromeda-ext-console = { version = "0.2.2", path = "crates/ext-console" }
+andromeda-ext-cron = { version = "0.2.2", path = "crates/ext-cron" }
+andromeda-ext-crypto = { version = "0.2.2", path = "crates/ext-crypto" }
+andromeda-ext-fetch = { version = "0.2.2", path = "crates/ext-fetch" }
+andromeda-ext-ffi = { version = "0.2.2", path = "crates/ext-ffi" }
+andromeda-ext-file = { version = "0.2.2", path = "crates/ext-file" }
+andromeda-ext-fs = { version = "0.2.2", path = "crates/ext-fs" }
+andromeda-ext-http = { version = "0.2.2", path = "crates/ext-http" }
+andromeda-ext-local-storage = { version = "0.2.2", path = "crates/ext-local-storage" }
+andromeda-ext-net = { version = "0.2.2", path = "crates/ext-net" }
+andromeda-ext-process = { version = "0.2.2", path = "crates/ext-process" }
+andromeda-ext-sockets = { version = "0.2.2", path = "crates/ext-sockets" }
+andromeda-ext-sqlite = { version = "0.2.2", path = "crates/ext-sqlite" }
+andromeda-ext-streams = { version = "0.2.2", path = "crates/ext-streams" }
+andromeda-ext-time = { version = "0.2.2", path = "crates/ext-time" }
+andromeda-ext-tls = { version = "0.2.2", path = "crates/ext-tls" }
+andromeda-ext-transpile = { version = "0.2.2", path = "crates/ext-transpile" }
+andromeda-ext-tty = { version = "0.2.2", path = "crates/ext-tty" }
+andromeda-ext-url = { version = "0.2.2", path = "crates/ext-url" }
+andromeda-ext-virtualfs = { version = "0.2.2", path = "crates/ext-virtualfs" }
+andromeda-ext-web = { version = "0.2.2", path = "crates/ext-web" }
+andromeda-ext-web-locks = { version = "0.2.2", path = "crates/ext-web-locks" }
+andromeda-ext-webidl = { version = "0.2.2", path = "crates/ext-webidl" }
+andromeda-ext-window = { version = "0.2.2", path = "crates/ext-window" }
+andromeda-ext-workers = { version = "0.2.2", path = "crates/ext-workers" }
+andromeda-ext-io = { version = "0.2.2", path = "crates/ext-io" }
 aes = "0.8.4"
 anymap = "0.12.1"
 base64-simd = "0.8.0"
@@ -62,7 +62,7 @@ libloading = "0.9.0"
 libffi = "5.1.0"
 lru = "0.18.0"
 libc = "0.2.183"
-nova_vm = { git = "https://github.com/load1n9/nova", rev = "f4ec2c990309312612381978eef9abebd565d5df" }
+nova_vm = { git = "https://github.com/load1n9/nova", rev = "b10066b31f50402ba4d05277b82078916ba393e1" }
 nu-ansi-term = "0.50.3"
 owo-colors = "4.3.0"
 oxc_ast = "0.124.0"
