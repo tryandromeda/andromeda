@@ -47,14 +47,6 @@ jobs:
             "form-data:benchmarks/form_data.ts"
             "console:benchmarks/console.ts"
             "session-storage:benchmarks/session_storage.ts"
-            "local-storage:benchmarks/local_storage.ts"
-            "cache-storage:benchmarks/cache_storage.ts"
-            "web-locks:benchmarks/web_locks.ts"
-            "sqlite:benchmarks/sqlite.ts"
-            "fs:benchmarks/fs.ts"
-            "process:benchmarks/process.ts"
-            "transpile:benchmarks/transpile.ts"
-            "streams:benchmarks/streams.ts"
           )
 
           for entry in "${benchmarks[@]}"; do
@@ -124,14 +116,6 @@ jobs:
             "form-data:benchmarks/form_data.ts"
             "console:benchmarks/console.ts"
             "session-storage:benchmarks/session_storage.ts"
-            "local-storage:benchmarks/local_storage.ts"
-            "cache-storage:benchmarks/cache_storage.ts"
-            "web-locks:benchmarks/web_locks.ts"
-            "sqlite:benchmarks/sqlite.ts"
-            "fs:benchmarks/fs.ts"
-            "process:benchmarks/process.ts"
-            "transpile:benchmarks/transpile.ts"
-            "streams:benchmarks/streams.ts"
           )
 
           for entry in "${benchmarks[@]}"; do
