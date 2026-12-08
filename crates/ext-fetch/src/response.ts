@@ -24,6 +24,11 @@ const fillHeaders = (globalThis as any).fillHeaders as (
 const { setHeadersList, setHeadersGuard } = Headers;
 
 // Use symbols instead of private fields for internal state
+const cacheResponseBrand = new WeakSet<object>();
+const cacheResponseApply = Reflect.apply;
+const cacheResponseHas = WeakSet.prototype.has;
+const cacheResponseAdd = WeakSet.prototype.add;
+const cacheResponseHeaders = (Headers as any).getHeadersList;
 const RESPONSE_INTERNAL = Symbol("response.internal");
 const RESPONSE_HEADERS = Symbol("response.headers");
 
@@ -54,6 +59,7 @@ class Response extends BodyMixin {
 
     // Initialize the BodyMixin with the body and content type
     super(extracted.body, extracted.contentType);
+    cacheResponseApply(cacheResponseAdd, cacheResponseBrand, [this]);
 
     // Initialize internal fields using symbols (not declared as class fields)
     const internalResponse = makeResponse(init);
@@ -286,24 +292,24 @@ function initializeAResponse(
   }
 
   if (init.headers != null) {
-    fillHeaders(response.headers, init.headers);
+    fillHeaders((response as any)[RESPONSE_HEADERS], init.headers);
   }
 
   // Handle headersList if provided
   if (init.headersList != null && Array.isArray(init.headersList)) {
     getResponse(response).headersList = init.headersList;
-    setHeadersList(response.headers, init.headersList);
+    setHeadersList((response as any)[RESPONSE_HEADERS], init.headersList);
   }
 
   if (body != null) {
-    if (nullBodyStatus(response.status)) {
+    if (nullBodyStatus(getResponse(response).status)) {
       throw new TypeError(
-        `Response with status ${response.status} cannot have a body.`,
+        `Response with status ${getResponse(response).status} cannot have a body.`,
       );
     }
 
-    if (contentType && !response.headers.has("Content-Type")) {
-      response.headers.set("Content-Type", contentType);
+    if (contentType && !(response as any)[RESPONSE_HEADERS].has("Content-Type")) {
+      (response as any)[RESPONSE_HEADERS].set("Content-Type", contentType);
     }
   }
 }
@@ -351,3 +357,21 @@ function nullBodyStatus(status: number): boolean {
 
 // Export Response to globalThis
 globalThis.Response = Response as unknown as typeof globalThis.Response;
+
+(globalThis as any).__andromeda__?.internal_cache_register?.("response", (action: string, value: any, body?: any) => {
+  if (action === "restore") {
+    const response = new Response(body, { status: value.status === 0 ? 200 : value.status, statusText: value.statusText, headers: value.headers });
+    const internal = (response as any)[RESPONSE_INTERNAL];
+    internal.status = value.status;
+    internal.url = value.url;
+    internal.type = value.type;
+    internal.urlList = value.urlList;
+    setHeadersGuard((response as any)[RESPONSE_HEADERS], "immutable");
+    return response;
+  }
+  if (!cacheResponseApply(cacheResponseHas, cacheResponseBrand, [value])) throw new TypeError("Expected a Response");
+  const internal = value[RESPONSE_INTERNAL];
+  return { status: internal.status, statusText: internal.statusText, url: internal.url, type: internal.type,
+    urlList: internal.urlList || [],
+    headers: cacheResponseHeaders(value[RESPONSE_HEADERS]) };
+});

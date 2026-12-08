@@ -7,7 +7,6 @@ use andromeda_ext_command::CommandExt;
 use andromeda_ext_console::ConsoleExt;
 use andromeda_ext_cron::CronExt;
 use andromeda_ext_fetch::{FetchExt, FetchOptions, FetchProxyPolicy, FetchProxySettings};
-use andromeda_ext_ffi::FfiExt;
 use andromeda_ext_file::FileExt;
 #[cfg(not(feature = "virtualfs"))]
 use andromeda_ext_fs::FsExt;
@@ -65,7 +64,8 @@ fn build_extensions(args: Vec<String>, reload: bool, include_window: bool) -> Ve
         TtyExt::new_extension(),
         #[cfg(feature = "transpile")]
         andromeda_ext_transpile::TranspileExt::new_extension(),
-        FfiExt::new_extension(),
+        #[cfg(feature = "ffi")]
+        andromeda_ext_ffi::FfiExt::new_extension(),
         #[cfg(feature = "serve")]
         andromeda_ext_http::ServeExt::new_extension(),
         #[cfg(feature = "canvas")]

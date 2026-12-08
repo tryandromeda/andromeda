@@ -19,6 +19,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
+name = "ada-url"
+version = "4.1.1"
+source = "git+https://github.com/ada-url/rust?rev=97e5c71d28ff727200d399213bf32b759eedf50b#97e5c71d28ff727200d399213bf32b759eedf50b"
+dependencies = [
+ "cc",
+ "link_args",
+ "regex",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -141,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
  "andromeda-ext-cache-storage",
@@ -201,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anymap",
  "hotpath",
@@ -222,22 +232,26 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-cache-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "hotpath",
  "nova_vm",
  "rusqlite",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+ "url",
+ "wtf8",
 ]
 
 [[package]]
 name = "andromeda-ext-canvas"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "base64-simd",
  "cosmic-text",
  "futures",
@@ -251,29 +265,31 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-command"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "hotpath",
  "nova_vm",
- "serde_json",
  "tokio",
 ]
 
 [[package]]
 name = "andromeda-ext-console"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "hotpath",
  "nova_vm",
 ]
 
 [[package]]
 name = "andromeda-ext-cron"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "chrono",
  "hotpath",
  "nova_vm",
@@ -284,7 +300,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-crypto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes",
  "andromeda-core",
@@ -300,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-fetch"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
  "brotli",
@@ -312,41 +328,41 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-ffi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "hotpath",
  "libffi",
  "libloading 0.9.0",
  "nova_vm",
- "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "andromeda-ext-file"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "hotpath",
  "nova_vm",
- "uuid",
 ]
 
 [[package]]
 name = "andromeda-ext-fs"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
- "andromeda-extension-io",
+ "andromeda-ext-io",
+ "andromeda-native",
  "nova_vm",
- "serde",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
 name = "andromeda-ext-http"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
  "getrandom 0.4.2",
@@ -355,19 +371,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "andromeda-ext-local-storage"
-version = "0.2.0"
+name = "andromeda-ext-io"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
+ "nova_vm",
+]
+
+[[package]]
+name = "andromeda-ext-local-storage"
+version = "0.2.1"
+dependencies = [
+ "andromeda-core",
+ "andromeda-native",
  "hotpath",
  "nova_vm",
  "rusqlite",
  "thiserror 2.0.18",
+ "wtf8",
 ]
 
 [[package]]
 name = "andromeda-ext-net"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
  "futures",
@@ -380,9 +407,10 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-process"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "hotpath",
  "nova_vm",
  "signal-hook 0.4.4",
@@ -391,17 +419,16 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-sockets"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
- "andromeda-extension-io",
+ "andromeda-ext-io",
+ "andromeda-native",
  "futures",
  "nova_vm",
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",
- "serde",
- "serde_json",
  "socket2 0.6.3",
  "tokio",
  "tokio-rustls",
@@ -410,18 +437,18 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-sqlite"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "hotpath",
  "nova_vm",
  "rusqlite",
- "serde_json",
 ]
 
 [[package]]
 name = "andromeda-ext-streams"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
  "brotli",
@@ -433,9 +460,10 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-time"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "hotpath",
  "nova_vm",
  "tokio",
@@ -443,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-tls"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
  "hotpath",
@@ -457,9 +485,10 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-transpile"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "hotpath",
  "nova_vm",
  "oxc_allocator",
@@ -472,10 +501,11 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-tty"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
- "andromeda-extension-io",
+ "andromeda-ext-io",
+ "andromeda-native",
  "libc",
  "nova_vm",
  "tokio",
@@ -483,24 +513,26 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-url"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
+ "ada-url",
  "andromeda-core",
+ "andromeda-ext-file",
+ "andromeda-native",
+ "getrandom 0.4.2",
  "hotpath",
  "nova_vm",
  "regress",
- "serde",
- "serde_json",
  "url",
  "urlpattern",
 ]
 
 [[package]]
 name = "andromeda-ext-virtualfs"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
- "andromeda-extension-io",
+ "andromeda-ext-io",
  "base64-simd",
  "hotpath",
  "nova_vm",
@@ -510,26 +542,30 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-web"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-ext-file",
  "base64-simd",
  "hotpath",
  "nova_vm",
+ "serde_json",
 ]
 
 [[package]]
 name = "andromeda-ext-web-locks"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native",
  "hotpath",
  "nova_vm",
+ "wtf8",
 ]
 
 [[package]]
 name = "andromeda-ext-webidl"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
  "hotpath",
@@ -538,22 +574,24 @@ dependencies = [
 
 [[package]]
 name = "andromeda-ext-window"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
  "andromeda-ext-canvas",
+ "andromeda-native",
  "futures",
  "nova_vm",
  "raw-window-handle",
  "serde",
  "serde_json",
+ "tokio",
  "wgpu",
  "winit",
 ]
 
 [[package]]
 name = "andromeda-ext-workers"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
  "hotpath",
@@ -562,10 +600,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "andromeda-extension-io"
-version = "0.2.0"
+name = "andromeda-native"
+version = "0.2.1"
 dependencies = [
  "andromeda-core",
+ "andromeda-native-macros",
+ "nova_vm",
+ "sha2",
+]
+
+[[package]]
+name = "andromeda-native-macros"
+version = "0.2.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -3045,6 +3095,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
+name = "link_args"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c7721e472624c9aaad27a5eb6b7c9c6045c7a396f2efb6dabaec1b640d5e89b"
+
+[[package]]
 name = "linked-hash-map"
 version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3317,7 +3373,7 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 [[package]]
 name = "nova_vm"
 version = "1.0.0"
-source = "git+https://github.com/load1n9/nova?rev=1a8d84d74af45e320cdf1951a14f29e6c07e40e9#1a8d84d74af45e320cdf1951a14f29e6c07e40e9"
+source = "git+https://github.com/load1n9/nova?rev=f4ec2c990309312612381978eef9abebd565d5df#f4ec2c990309312612381978eef9abebd565d5df"
 dependencies = [
  "ahash",
  "ecmascript_atomics",
@@ -5419,7 +5475,7 @@ dependencies = [
 [[package]]
 name = "small_string"
 version = "1.0.0"
-source = "git+https://github.com/load1n9/nova?rev=1a8d84d74af45e320cdf1951a14f29e6c07e40e9#1a8d84d74af45e320cdf1951a14f29e6c07e40e9"
+source = "git+https://github.com/load1n9/nova?rev=f4ec2c990309312612381978eef9abebd565d5df#f4ec2c990309312612381978eef9abebd565d5df"
 dependencies = [
  "wtf8",
 ]
@@ -6409,7 +6465,6 @@ version = "1.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ddd74a9687298c6858e9b88ec8935ec45d22e8fd5e6394fa1bd4e99a87789c76"
 dependencies = [
- "getrandom 0.4.2",
  "js-sys",
  "wasm-bindgen",
 ]

@@ -10,6 +10,8 @@ hotpath = ["hotpath/hotpath"]
 
 [dependencies]
 andromeda-core.workspace = true
+andromeda-ext-file.workspace = true
+serde_json.workspace = true
 nova_vm = { workspace = true, features = ["typescript"] }
 base64-simd.workspace = true
 hotpath.workspace = true

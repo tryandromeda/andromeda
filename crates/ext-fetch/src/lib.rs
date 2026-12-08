@@ -28,6 +28,7 @@ impl FetchExt {
             modules: &[],
             id: "andromeda:fetch",
             dependencies: &[
+                "andromeda:web",
                 "andromeda:file",
                 "andromeda:url",
                 "andromeda:time",

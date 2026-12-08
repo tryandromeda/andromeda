@@ -4,10 +4,11 @@
 
 use std::path::Path;
 
-use andromeda_core::{Extension, ExtensionModule, ExtensionOp};
+use andromeda_core::Extension;
+use andromeda_native::prelude::*;
 use nova_vm::{
-    ecmascript::{Agent, ArgumentsList, ExceptionType, JsResult, Value},
-    engine::{Bindable, GcScope},
+    ecmascript::{Agent, InternalMethods, Object, PropertyKey, Value},
+    engine::{Bindable, GcScope, Scopable},
 };
 use oxc_allocator::Allocator;
 use oxc_codegen::{Codegen, CodegenOptions};
@@ -65,79 +66,98 @@ pub fn transpile_source(
         .code)
 }
 
+#[native_module("andromeda:transpile")]
+pub mod transpile_module {
+    use super::*;
+
+    /// Options controlling TypeScript and JSX transpilation.
+    #[native_interface]
+    #[derive(Default)]
+    pub struct TranspileOptions {
+        /// Filename used to infer TypeScript and JSX syntax. Defaults to "module.tsx".
+        pub filename: Option<String>,
+        /// Automatic JSX runtime import source, such as "preact" or "react".
+        #[js(name = "jsxImportSource")]
+        pub jsx_import_source: Option<String>,
+        /// Minify whitespace and comments in emitted JavaScript.
+        pub minify: Option<bool>,
+    }
+
+    /// Transpile TypeScript and JSX source code to ES module JavaScript via OXC.
+    #[native_fn]
+    pub fn transpile(
+        agent: &mut Agent,
+        gc: &mut GcScope<'_, '_>,
+        source: String,
+        #[js(ts_type = "TranspileOptions")] options: Option<Object<'static>>,
+    ) -> Result<String, JsError> {
+        let mut filename = String::from("module.tsx");
+        let mut jsx_import_source: Option<String> = None;
+        let mut minify = false;
+
+        if let Some(opts) = options {
+            let scoped = opts.scope(agent, gc.nogc());
+
+            let fname_key = PropertyKey::from_static_str(agent, "filename", gc.nogc()).unbind();
+            if let Ok(val) = scoped.get(agent).internal_get(
+                agent,
+                fname_key,
+                Value::from(scoped.get(agent)),
+                gc.reborrow(),
+            ) {
+                let val = val.unbind();
+                if !val.is_undefined()
+                    && !val.is_null()
+                    && let Ok(s) = String::from_js(agent, val, gc.reborrow())
+                {
+                    filename = s;
+                }
+            }
+
+            let jsx_key =
+                PropertyKey::from_static_str(agent, "jsxImportSource", gc.nogc()).unbind();
+            if let Ok(val) = scoped.get(agent).internal_get(
+                agent,
+                jsx_key,
+                Value::from(scoped.get(agent)),
+                gc.reborrow(),
+            ) {
+                let val = val.unbind();
+                if !val.is_undefined()
+                    && !val.is_null()
+                    && let Ok(s) = String::from_js(agent, val, gc.reborrow())
+                    && !s.is_empty()
+                {
+                    jsx_import_source = Some(s);
+                }
+            }
+
+            let min_key = PropertyKey::from_static_str(agent, "minify", gc.nogc()).unbind();
+            if let Ok(val) = scoped.get(agent).internal_get(
+                agent,
+                min_key,
+                Value::from(scoped.get(agent)),
+                gc.reborrow(),
+            ) {
+                let val = val.unbind();
+                if !val.is_undefined() && !val.is_null() {
+                    minify = bool::from_js(agent, val, gc.reborrow()).unwrap_or(false);
+                }
+            }
+        }
+
+        transpile_source(&source, &filename, jsx_import_source.as_deref(), minify)
+            .map_err(JsError::syntax_error)
+    }
+}
+
 #[derive(Default)]
 pub struct TranspileExt;
 
-#[hotpath::measure_all]
 impl TranspileExt {
+    #[hotpath::measure]
     pub fn new_extension() -> Extension {
-        Extension {
-            modules: const {
-                &[ExtensionModule::new(
-                    "andromeda:transpile",
-                    include_str!("./transpile.ts"),
-                )]
-            },
-            id: "andromeda:transpile",
-            dependencies: &[],
-            ops: vec![ExtensionOp::new(
-                "internal_transpile",
-                Self::internal_transpile,
-                4,
-                false,
-            )],
-            storage: None,
-            files: vec![],
-        }
-    }
-
-    fn internal_transpile<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let source = args
-            .get(0)
-            .to_string(agent, gc.reborrow())
-            .unbind()?
-            .as_str(agent)
-            .unwrap_or("")
-            .to_string();
-        let filename = args
-            .get(1)
-            .to_string(agent, gc.reborrow())
-            .unbind()?
-            .as_str(agent)
-            .unwrap_or("module.tsx")
-            .to_string();
-        let jsx_import_source = args
-            .get(2)
-            .to_string(agent, gc.reborrow())
-            .unbind()?
-            .as_str(agent)
-            .unwrap_or("")
-            .to_string();
-        let minify = args
-            .get(3)
-            .to_string(agent, gc.reborrow())
-            .unbind()?
-            .as_str(agent)
-            .unwrap_or("false")
-            == "true";
-
-        let jsx_opt = if jsx_import_source.is_empty() {
-            None
-        } else {
-            Some(jsx_import_source.as_str())
-        };
-
-        match transpile_source(&source, &filename, jsx_opt, minify) {
-            Ok(code) => Ok(Value::from_string(agent, code, gc.nogc()).unbind()),
-            Err(message) => {
-                Err(agent.throw_exception(ExceptionType::SyntaxError, message, gc.into_nogc()))
-            }
-        }
+        transpile_module::new_extension()
     }
 }
 
@@ -166,5 +186,13 @@ export default function Counter({ label }: Props) {
         let source = "/** @jsxImportSource custom-jsx */\nexport default <div />;";
         let out = transpile_source(source, "App.tsx", Some("preact"), true).unwrap();
         assert!(out.contains("custom-jsx/jsx-runtime"));
+    }
+
+    #[test]
+    fn syncs_generated_dts() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/transpile.d.ts");
+        std::fs::write(&path, transpile_module::DTS).unwrap();
+        assert!(transpile_module::DTS.contains("export interface TranspileOptions"));
+        assert!(transpile_module::DTS.contains("export function transpile("));
     }
 }

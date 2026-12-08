@@ -10,8 +10,8 @@ hotpath = ["hotpath/hotpath"]
 
 [dependencies]
 andromeda-core.workspace = true
+andromeda-native.workspace = true
 nova_vm = { workspace = true, features = ["typescript"] }
 hotpath.workspace = true
 libffi.workspace = true
 libloading.workspace = true
-thiserror.workspace = true

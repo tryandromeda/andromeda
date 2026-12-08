@@ -2,138 +2,31 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+// Auto-generated from Rust native module. Do not edit by hand.
+
 declare module "andromeda:process" {
-  export function execPath(): string;
-  export function cwd(): string;
-
-  /**
-   * The arguments passed to the script (everything after its path on
-   * `andromeda run`).
-   */
   export const args: string[];
-
-  /** The Andromeda runtime version. */
   export const version: string;
-
-  /**
-   * exit exits the program with an optional exit code.
-   *
-   * @example
-   * ```ts
-   * exit(0);
-   * ```
-   */
-  export function exit(code?: number): void;
-
-  /**
-   * env namespace for environment variables.
-   */
+  export type Signal = "SIGABRT" | "SIGALRM" | "SIGBREAK" | "SIGBUS" | "SIGCHLD" | "SIGCONT" | "SIGEMT" | "SIGFPE" | "SIGHUP" | "SIGILL" | "SIGINFO" | "SIGINT" | "SIGIO" | "SIGPOLL" | "SIGUNUSED" | "SIGKILL" | "SIGPIPE" | "SIGPROF" | "SIGPWR" | "SIGQUIT" | "SIGSEGV" | "SIGSTKFLT" | "SIGSTOP" | "SIGSYS" | "SIGTERM" | "SIGTRAP" | "SIGTSTP" | "SIGTTIN" | "SIGTTOU" | "SIGURG" | "SIGUSR1" | "SIGUSR2" | "SIGVTALRM" | "SIGWINCH" | "SIGXCPU" | "SIGXFSZ";
   export namespace env {
-    /**
-     * get returns the value of an environment variable.
-     *
-     * @example
-     * ```ts
-     * const value = env.get("HOME");
-     * console.log(value);
-     * ```
-     */
-    function get(key: string): string;
-
-    /**
-     * set sets the value of an environment variable.
-     *
-     * @example
-     * ```ts
-     * env.set("HOME", "/home/user");
-     * ```
-     */
+    function get(key: string): string | undefined;
     function set(key: string, value: string): void;
-
-    /**
-     * remove deletes an environment variable.
-     *
-     * @example
-     * ```ts
-     * env.remove("HOME");
-     * ```
-     */
     function remove(key: string): void;
-
-    /**
-     * keys returns the keys of all environment variables.
-     *
-     * @example
-     * ```ts     * const keys = env.keys();
-     * console.log(keys);
-     * ```
-     */
     function keys(): string[];
   }
 
-  // Signal handling types
-  export type Signal =
-    | "SIGABRT"
-    | "SIGALRM"
-    | "SIGBREAK"
-    | "SIGBUS"
-    | "SIGCHLD"
-    | "SIGCONT"
-    | "SIGEMT"
-    | "SIGFPE"
-    | "SIGHUP"
-    | "SIGILL"
-    | "SIGINFO"
-    | "SIGINT"
-    | "SIGIO"
-    | "SIGPOLL"
-    | "SIGUNUSED"
-    | "SIGKILL"
-    | "SIGPIPE"
-    | "SIGPROF"
-    | "SIGPWR"
-    | "SIGQUIT"
-    | "SIGSEGV"
-    | "SIGSTKFLT"
-    | "SIGSTOP"
-    | "SIGSYS"
-    | "SIGTERM"
-    | "SIGTRAP"
-    | "SIGTSTP"
-    | "SIGTTIN"
-    | "SIGTTOU"
-    | "SIGURG"
-    | "SIGUSR1"
-    | "SIGUSR2"
-    | "SIGVTALRM"
-    | "SIGWINCH"
-    | "SIGXCPU"
-    | "SIGXFSZ";
+  /** Locate the executable running this process. */
+  export function execPath(): string;
 
-  /**
-   * Registers the given function as a listener of the given signal event.
-   *
-   * @example
-   * ```ts
-   * addSignalListener(
-   *   "SIGTERM",
-   *   () => {
-   *     console.log("SIGTERM!")
-   *   }
-   * );
-   * ```
-   *
-   * On Windows only "SIGINT" (Ctrl+C) and "SIGBREAK" (Ctrl+Break) are supported.
-   */
-  export function addSignalListener(signal: Signal, handler: () => void): void;
+  /** Return the current working directory as an absolute path. */
+  export function cwd(): string;
 
-  /**
-   * Removes the given function as a listener of the given signal event.
-   *
-   * @example
-   * ```ts
-   * removeSignalListener("SIGTERM", myHandler);
-   * ```
-   */
-  export function removeSignalListener(signal: Signal, handler: () => void): void;
+  /** Exit the program with an optional exit code. */
+  export function exit(code?: number): void;
+
+  /** Register a listener for the given OS signal. */
+  export function addSignalListener(signalName: Signal, handler: () => void): void;
+
+  /** Remove a previously registered signal listener. */
+  export function removeSignalListener(signalName: Signal, handler: () => void): void;
 }

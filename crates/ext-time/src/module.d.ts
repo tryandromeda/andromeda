@@ -2,15 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+// Auto-generated from Rust native module. Do not edit by hand.
+
 declare module "andromeda:time" {
-  /**
-   * Returns a Promise to be resolved after the specified time in milliseconds.
-   *
-   * @example
-   * ```ts
-   * sleep(1000).then(() => {
-   *  console.log("Hello, World!");
-   * });
-   */
+  /** Returns a Promise that resolves after the specified duration in milliseconds. */
   export function sleep(duration: number): Promise<void>;
 }

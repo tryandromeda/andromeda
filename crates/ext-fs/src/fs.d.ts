@@ -2,321 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+// Auto-generated from Rust native module. Do not edit by hand.
+
 declare module "andromeda:fs" {
-  /**
-   * readTextFileSync reads a text file from the file system.
-   *
-   * @example
-   * ```ts
-   * const data = readTextFileSync("hello.txt");
-   * console.log(data);
-   * ```
-   */
-  export function readTextFileSync(path: string): string;
-
-  /**
-   * readTextFile asynchronously reads a text file from the file system.
-   *
-   * @example
-   * ```ts
-   * const data = await readTextFile("hello.txt");
-   * console.log(data);
-   * ```
-   */
-  export function readTextFile(path: string): Promise<string>;
-
-  /**
-   * writeTextFileSync writes a text file to the file system.
-   *
-   * @example
-   * ```ts
-   * writeTextFileSync("hello.txt", "Hello, World!");
-   * ```
-   */
-  export function writeTextFileSync(path: string, data: string): void;
-
-  /**
-   * writeTextFile asynchronously writes a text file to the file system.
-   *
-   * @example
-   * ```ts
-   * await writeTextFile("hello.txt", "Hello, World!");
-   * ```
-   */
-  export function writeTextFile(path: string, data: string): Promise<void>;
-
-  // Binary file operations
-  /**
-   * readFileSync reads a binary file from the file system.
-   *
-   * @example
-   * ```ts
-   * const data = readFileSync("image.png");
-   * console.log(data);
-   * ```
-   */
-  export function readFileSync(path: string): Uint8Array;
-
-  /**
-   * readFile asynchronously reads a binary file from the file system.
-   *
-   * @example
-   * ```ts
-   * const data = await readFile("image.png");
-   * console.log(data);
-   * ```
-   */
-  export function readFile(path: string): Promise<Uint8Array>;
-
-  /**
-   * writeFileSync writes binary data to a file in the file system.
-   *
-   * @example
-   * ```ts
-   * const data = new Uint8Array([72, 101, 108, 108, 111]);
-   * writeFileSync("data.bin", data);
-   * ```
-   */
-  export function writeFileSync(path: string, data: Uint8Array): void;
-
-  /**
-   * writeFile asynchronously writes binary data to a file in the file system.
-   *
-   * @example
-   * ```ts
-   * const data = new Uint8Array([72, 101, 108, 108, 111]);
-   * await writeFile("data.bin", data);
-   * ```
-   */
-  export function writeFile(path: string, data: Uint8Array): Promise<void>;
-
-  // Async file operations
-  /**
-   * create asynchronously creates a new empty file in the file system.
-   *
-   * @example
-   * ```ts
-   * await create("hello.txt");
-   * ```
-   */
-  export function create(path: string): Promise<FsFile>;
-
-  /**
-   * copyFile asynchronously copies a file in the file system.
-   *
-   * @example
-   * ```ts
-   * await copyFile("hello.txt", "world.txt");
-   * ```
-   */
-  export function copyFile(source: string, destination: string): Promise<void>;
-
-  /**
-   * remove asynchronously removes a file from the file system.
-   *
-   * @example
-   * ```ts
-   * await remove("hello.txt");
-   * ```
-   */
-  export function remove(
-    path: string,
-    options?: { recursive?: boolean },
-  ): Promise<void>;
-
-  // Sync file operations
-  /**
-   * createSync creates a new empty file in the file system.
-   *
-   * @example
-   * ```ts
-   * createSync("hello.txt");
-   * ```
-   */
-  export function createSync(path: string): FsFile;
-
-  /**
-   * copyFileSync copies a file in the file system.
-   *
-   * @example
-   * ```ts
-   * copyFileSync("hello.txt", "world.txt");
-   * ```
-   */
-  export function copyFileSync(source: string, destination: string): void;
-
-  /**
-   * removeSync removes a file from the file system.
-   *
-   * @example
-   * ```ts
-   * removeSync("hello.txt");
-   * ```
-   */
-  export function removeSync(path: string, options?: { recursive?: boolean }): void;
-
-  /**
-   * removeAllSync recursively removes a file or directory from the file system.
-   *
-   * @example
-   * ```ts
-   * removeAllSync("my_directory");
-   * ```
-   */
-  export function removeAllSync(path: string): void;
-
-  /**
-   * removeAll asynchronously removes a file or directory recursively from the file system.
-   *
-   * @example
-   * ```ts
-   * await removeAll("my_directory");
-   * ```
-   */
-  export function removeAll(path: string): Promise<void>;
-
-  /**
-   * renameSync renames/moves a file or directory in the file system.
-   *
-   * @example
-   * ```ts
-   * renameSync("old_name.txt", "new_name.txt");
-   * ```
-   */
-  export function renameSync(oldPath: string, newPath: string): void;
-
-  /**
-   * rename asynchronously renames/moves a file or directory in the file system.
-   *
-   * @example
-   * ```ts
-   * await rename("old_name.txt", "new_name.txt");
-   * ```
-   */
-  export function rename(oldPath: string, newPath: string): Promise<void>;
-
-  /**
-   * existsSync checks if a file or directory exists in the file system.
-   *
-   * @example
-   * ```ts
-   * if (existsSync("hello.txt")) {
-   *   console.log("File exists!");
-   * }
-   * ```
-   */
-  export function existsSync(path: string): boolean;
-
-  /**
-   * exists asynchronously checks if a file or directory exists in the file system.
-   *
-   * @example
-   * ```ts
-   * if (await exists("hello.txt")) {
-   *   console.log("File exists!");
-   * }
-   * ```
-   */
-  export function exists(path: string): Promise<boolean>;
-
-  /**
-   * truncateSync truncates a file to a specified length.
-   *
-   * @example
-   * ```ts
-   * truncateSync("hello.txt", 100);
-   * ```
-   */
-  export function truncateSync(path: string, len?: number): void;
-
-  /**
-   * chmodSync changes the permissions of a file or directory.
-   *
-   * @example
-   * ```ts
-   * chmodSync("hello.txt", 0o644);
-   * ```
-   */
-  export function chmodSync(path: string, mode: number): void;
-
-  /**
-   * openSync opens a file and returns a file descriptor.
-   *
-   * @example
-   * ```ts
-   * const fd = openSync("hello.txt", "r");
-   * console.log("File descriptor:", fd);
-   * ```
-   */
-  export function openSync(path: string, options?: OpenOptions | string): FsFile;
-
-  // Directory operations
-  /**
-   * mkdirSync creates a directory in the file system.
-   *
-   * @example
-   * ```ts
-   * mkdirSync("hello");
-   * ```
-   */
-  export function mkdirSync(
-    path: string,
-    options?: { recursive?: boolean; mode?: number },
-  ): void;
-
-  /**
-   * mkdir asynchronously creates a directory in the file system.
-   *
-   * @example
-   * ```ts
-   * await mkdir("hello");
-   * ```
-   */
-  export function mkdir(
-    path: string,
-    options?: { recursive?: boolean; mode?: number },
-  ): Promise<void>;
-
-  /**
-   * mkdirAllSync creates a directory and all its parent directories.
-   *
-   * @example
-   * ```ts
-   * mkdirAllSync("path/to/deep/directory");
-   * ```
-   */
-  export function mkdirAllSync(path: string): void;
-
-  /**
-   * mkdirAll asynchronously creates a directory and all its parent directories.
-   *
-   * @example
-   * ```ts
-   * await mkdirAll("path/to/deep/directory");
-   * ```
-   */
-  export function mkdirAll(path: string): Promise<void>;
-
-  /** Where `seek` counts from. */
   export enum SeekMode {
     Start = 0,
     Current = 1,
     End = 2,
   }
 
-  /** Options for `open`. With none, a file opens for reading. */
-  export interface OpenOptions {
-    read?: boolean;
-    write?: boolean;
-    append?: boolean;
-    truncate?: boolean;
-    create?: boolean;
-    createNew?: boolean;
-    /** Permissions for a newly created file (Unix), e.g. 0o644. */
-    mode?: number;
-  }
-
-  /** Information about a file. */
   export interface FileInfo {
     isFile: boolean;
     isDirectory: boolean;
@@ -341,7 +35,6 @@ declare module "andromeda:fs" {
     isSocket: boolean | null;
   }
 
-  /** A directory entry. */
   export interface DirEntry {
     name: string;
     isFile: boolean;
@@ -349,99 +42,202 @@ declare module "andromeda:fs" {
     isSymlink: boolean;
   }
 
-  /** An open file. */
+  export interface OpenOptions {
+    read?: boolean;
+    write?: boolean;
+    append?: boolean;
+    truncate?: boolean;
+    create?: boolean;
+    createNew?: boolean;
+    mode?: number;
+  }
+
+  export interface RemoveOptions {
+    recursive?: boolean;
+  }
+
+  export interface MkdirOptions {
+    recursive?: boolean;
+    mode?: number;
+  }
+
+  export interface SymlinkOptions {
+    type: "file" | "dir";
+  }
+
+  export const errors: Record<string, new (message?: string, options?: ErrorOptions) => Error>;
+
+  /** An open file handle returned by `open` or `openSync`. */
   export class FsFile {
-    private constructor();
-    readonly readable: ReadableStream<Uint8Array>;
-    readonly writable: WritableStream<Uint8Array>;
-    /** Bytes read into `p`, or null at end of file. */
+    /** Reads up to `p.length` bytes into `p`, resolving with bytes read or null at EOF. */
     read(p: Uint8Array): Promise<number | null>;
+    /** Synchronously reads up to `p.length` bytes into `p`, returning bytes read or null at EOF. */
     readSync(p: Uint8Array): number | null;
+    /** Writes bytes from `p`, resolving with the number of bytes written. */
     write(p: Uint8Array): Promise<number>;
+    /** Synchronously writes bytes from `p`, returning the number of bytes written. */
     writeSync(p: Uint8Array): number;
-    /** Resolves with the new position from the start of the file. */
+    /** Moves the file cursor and resolves with the new position from the start. */
     seek(offset: number | bigint, whence: SeekMode): Promise<number>;
+    /** Synchronously moves the file cursor and returns the new position from the start. */
     seekSync(offset: number | bigint, whence: SeekMode): number;
+    /** Resolves with metadata about this open file. */
     stat(): Promise<FileInfo>;
+    /** Synchronously returns metadata about this open file. */
     statSync(): FileInfo;
+    /** Truncates or extends the file to `len` bytes. */
     truncate(len?: number): Promise<void>;
+    /** Synchronously truncates or extends the file to `len` bytes. */
     truncateSync(len?: number): void;
+    /** Flushes file data and metadata to disk. */
     sync(): Promise<void>;
+    /** Synchronously flushes file data and metadata to disk. */
     syncSync(): void;
+    /** Flushes file data to disk without flushing metadata. */
     syncData(): Promise<void>;
+    /** Synchronously flushes file data to disk without flushing metadata. */
     syncDataSync(): void;
+    /** Sets access and modification times on the open file. */
     utime(atime: number | Date, mtime: number | Date): Promise<void>;
+    /** Synchronously sets access and modification times on the open file. */
     utimeSync(atime: number | Date, mtime: number | Date): void;
+    /** Closes the file handle. */
     close(): void;
+    /** Returns a ReadableStream over the file contents. */
+    readonly readable: ReadableStream<Uint8Array>;
+    /** Returns a WritableStream that writes chunks to the file. */
+    readonly writable: WritableStream<Uint8Array>;
   }
 
-  /** Error classes thrown by filesystem and network APIs. */
-  export namespace errors {
-    class AddrInUse extends Error {}
-    class AddrNotAvailable extends Error {}
-    class AlreadyExists extends Error {}
-    class BadResource extends Error {}
-    class BrokenPipe extends Error {}
-    class Busy extends Error {}
-    class ConnectionAborted extends Error {}
-    class ConnectionRefused extends Error {}
-    class ConnectionReset extends Error {}
-    class FilesystemLoop extends Error {}
-    class Http extends Error {}
-    class Interrupted extends Error {}
-    class InvalidData extends Error {}
-    class IsADirectory extends Error {}
-    class NetworkUnreachable extends Error {}
-    class NotADirectory extends Error {}
-    class NotCapable extends Error {}
-    class NotConnected extends Error {}
-    class NotFound extends Error {}
-    class NotSupported extends Error {}
-    class PermissionDenied extends Error {}
-    class TimedOut extends Error {}
-    class UnexpectedEof extends Error {}
-    class WouldBlock extends Error {}
-    class WriteZero extends Error {}
-  }
+  /** Synchronously reads a UTF-8 text file from the filesystem. */
+  export function readTextFileSync(path: string): string;
 
-  /** Opens a file. */
-  export function open(path: string, options?: OpenOptions): Promise<FsFile>;
-  /** Information about a file (following symlinks). */
-  export function stat(path: string): Promise<FileInfo>;
-  export function statSync(path: string): FileInfo;
-  /** Information about a file without following a symlink. */
-  export function lstat(path: string): Promise<FileInfo>;
-  export function lstatSync(path: string): FileInfo;
-  /** A directory's entries. */
-  export function readDir(path: string): AsyncIterable<DirEntry>;
-  export function readDirSync(path: string): DirEntry[];
-  export function chmod(path: string, mode: number): Promise<void>;
-  /** Sets access and modification times (seconds since the epoch, or Dates). */
-  export function utime(
-    path: string,
-    atime: number | Date,
-    mtime: number | Date,
-  ): Promise<void>;
-  export function utimeSync(
-    path: string,
-    atime: number | Date,
-    mtime: number | Date,
-  ): void;
-  /** Creates a symbolic link at `newpath` pointing to `oldpath`. */
-  export function symlink(
-    oldpath: string,
-    newpath: string,
-    options?: { type: "file" | "dir" },
-  ): Promise<void>;
-  export function symlinkSync(
-    oldpath: string,
-    newpath: string,
-    options?: { type: "file" | "dir" },
-  ): void;
-  export function readLink(path: string): Promise<string>;
-  export function readLinkSync(path: string): string;
-  /** The absolute path with symlinks resolved. */
-  export function realPath(path: string): Promise<string>;
-  export function realPathSync(path: string): string;
+  /** Asynchronously reads a UTF-8 text file from the filesystem. */
+  export function readTextFile(path: string): Promise<string>;
+
+  /** Synchronously writes text data to a file on the filesystem. */
+  export function writeTextFileSync(path: string, data: string): void;
+
+  /** Asynchronously writes text data to a file on the filesystem. */
+  export function writeTextFile(path: string, data: string): Promise<void>;
+
+  /** Synchronously reads binary data from a file. */
+  export function readFileSync(path: string): Uint8Array;
+
+  /** Asynchronously reads binary data from a file. */
+  export function readFile(path: string): Promise<Uint8Array>;
+
+  /** Synchronously writes binary data to a file. */
+  export function writeFileSync(path: string, data: Uint8Array): void;
+
+  /** Asynchronously writes binary data to a file. */
+  export function writeFile(path: string, data: Uint8Array): Promise<void>;
+
+  /** Synchronously opens a file and returns an `FsFile` handle. */
+  export function openSync(path: string, options?: OpenOptions | string): FsFile;
+
+  /** Asynchronously opens a file and resolves with an `FsFile` handle. */
+  export function open(path: string, options?: OpenOptions | string): Promise<FsFile>;
+
+  /** Synchronously creates or truncates a file and opens it for reading and writing. */
+  export function createSync(path: string): FsFile;
+
+  /** Asynchronously creates or truncates a file and opens it for reading and writing. */
+  export function create(path: string): Promise<FsFile>;
+
+  /** Synchronously copies a file from `source` to `destination`. */
+  export function copyFileSync(source: string, destination: string): void;
+
+  /** Asynchronously copies a file from `source` to `destination`. */
+  export function copyFile(source: string, destination: string): Promise<void>;
+
+  /** Synchronously removes a file or directory. */
+  export function removeSync(path: string, options?: RemoveOptions): void;
+
+  /** Asynchronously removes a file or directory. */
+  export function remove(path: string, options?: RemoveOptions): Promise<void>;
+
+  /** Synchronously removes a file or directory recursively. */
+  export function removeAllSync(path: string): void;
+
+  /** Asynchronously removes a file or directory recursively. */
+  export function removeAll(path: string): Promise<void>;
+
+  /** Synchronously renames a file or directory. */
+  export function renameSync(oldPath: string, newPath: string): void;
+
+  /** Asynchronously renames a file or directory. */
+  export function rename(oldPath: string, newPath: string): Promise<void>;
+
+  /** Synchronously checks whether a path exists on the filesystem. */
+  export function existsSync(path: string): boolean;
+
+  /** Asynchronously checks whether a path exists on the filesystem. */
+  export function exists(path: string): Promise<boolean>;
+
+  /** Synchronously truncates or extends a file to `len` bytes. */
+  export function truncateSync(path: string, len?: number): void;
+
+  /** Asynchronously truncates or extends a file to `len` bytes. */
   export function truncate(path: string, len?: number): Promise<void>;
+
+  /** Synchronously changes a file's permission bits. */
+  export function chmodSync(path: string, mode: number): void;
+
+  /** Asynchronously changes a file's permission bits. */
+  export function chmod(path: string, mode: number): Promise<void>;
+
+  /** Synchronously sets access and modification times for a path. */
+  export function utimeSync(path: string, atime: number | Date, mtime: number | Date): void;
+
+  /** Asynchronously sets access and modification times for a path. */
+  export function utime(path: string, atime: number | Date, mtime: number | Date): Promise<void>;
+
+  /** Synchronously creates a symbolic link at `newpath` pointing to `oldpath`. */
+  export function symlinkSync(oldpath: string, newpath: string, options?: SymlinkOptions): void;
+
+  /** Asynchronously creates a symbolic link at `newpath` pointing to `oldpath`. */
+  export function symlink(oldpath: string, newpath: string, options?: SymlinkOptions): Promise<void>;
+
+  /** Synchronously reads the target of a symbolic link. */
+  export function readLinkSync(path: string): string;
+
+  /** Asynchronously reads the target of a symbolic link. */
+  export function readLink(path: string): Promise<string>;
+
+  /** Synchronously resolves the canonical absolute path with symlinks expanded. */
+  export function realPathSync(path: string): string;
+
+  /** Asynchronously resolves the canonical absolute path with symlinks expanded. */
+  export function realPath(path: string): Promise<string>;
+
+  /** Synchronously creates a directory. */
+  export function mkdirSync(path: string, options?: MkdirOptions): void;
+
+  /** Asynchronously creates a directory. */
+  export function mkdir(path: string, options?: MkdirOptions): Promise<void>;
+
+  /** Synchronously creates a directory and all missing parent directories. */
+  export function mkdirAllSync(path: string): void;
+
+  /** Asynchronously creates a directory and all missing parent directories. */
+  export function mkdirAll(path: string): Promise<void>;
+
+  /** Synchronously lists the entries of a directory. */
+  export function readDirSync(path: string): DirEntry[];
+
+  /** Returns an async iterable over the entries of a directory. */
+  export function readDir(path: string): AsyncIterable<DirEntry>;
+
+  /** Synchronously returns metadata for a path, following symlinks. */
+  export function statSync(path: string): FileInfo;
+
+  /** Asynchronously returns metadata for a path, following symlinks. */
+  export function stat(path: string): Promise<FileInfo>;
+
+  /** Synchronously returns metadata for a path without following symlinks. */
+  export function lstatSync(path: string): FileInfo;
+
+  /** Asynchronously returns metadata for a path without following symlinks. */
+  export function lstat(path: string): Promise<FileInfo>;
 }

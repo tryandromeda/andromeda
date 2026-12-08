@@ -2,7 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+// Auto-generated from Rust native module. Do not edit by hand.
+
 declare module "andromeda:transpile" {
+  /** Options controlling TypeScript and JSX transpilation. */
   export interface TranspileOptions {
     /** Filename used to infer TypeScript and JSX syntax. Defaults to "module.tsx". */
     filename?: string;

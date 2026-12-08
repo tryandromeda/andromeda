@@ -153,14 +153,9 @@ class BodyMixin implements Body {
    * Returns a promise that resolves with FormData.
    */
   async formData(): Promise<FormData> {
-    if (this.isNullBody()) {
-      // An empty body is not valid multipart/urlencoded form data.
-      throw new TypeError("Could not parse content as FormData");
-    }
-    return await consumeFormData(
-      this.getBody(),
-      (this as any)[CONTENT_TYPE_SYMBOL],
-    );
+    const contentType = (this as any).headers.get("content-type");
+    const body = this.isNullBody() ? { consume: async () => new Uint8Array(0) } : this.getBody();
+    return await consumeFormData(body, contentType);
   }
 
   /**
@@ -186,3 +181,19 @@ class BodyMixin implements Body {
 (globalThis as any).BODY_SYMBOL = BODY_SYMBOL;
 (globalThis as any).CONTENT_TYPE_SYMBOL = CONTENT_TYPE_SYMBOL;
 (globalThis as any).STREAMING_UPLOAD_SYMBOL = STREAMING_UPLOAD_SYMBOL;
+
+const cacheBodyApply = Reflect.apply;
+const cacheBodyConsume = _InnerBody.prototype.consume;
+const cacheBodyUnusable = _InnerBody.prototype.unusable;
+(globalThis as any).__andromeda__?.internal_cache_register?.("body", (action: string, value: any) => {
+  const inner = value[BODY_SYMBOL];
+  const unusable = !!inner && (value[DISTURBED_SYMBOL] || cacheBodyApply(cacheBodyUnusable, inner, []));
+  if (action === "state") return { hasBody: !!inner, used: !!unusable };
+  return (async () => {
+    if (unusable) throw new TypeError("Response body is already used or locked");
+    if (!inner) return new ArrayBuffer(0);
+    value[DISTURBED_SYMBOL] = true;
+    const bytes = await cacheBodyApply(cacheBodyConsume, inner, []);
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  })();
+});

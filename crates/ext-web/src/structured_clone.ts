@@ -142,6 +142,11 @@ function structuredSerialize(
     const id = memory.size;
     memory.set(val, id);
 
+    const blobSnapshot = __andromeda__.internal_blob_snapshot(val);
+    if (blobSnapshot !== undefined) {
+      return { type: "NativeBlob", id, snapshot: blobSnapshot };
+    }
+
     if (streamTransferHooks()?.kind(val)) {
       if (!transferSet.has(val)) {
         throw createDataCloneError("Streams must be transferred");
@@ -151,6 +156,10 @@ function structuredSerialize(
         id,
         transferIndex: transferList.indexOf(val),
       };
+    }
+
+    if (__andromeda__.internal_is_native_object(val)) {
+      throw createDataCloneError("This platform object cannot be cloned");
     }
 
     if (val instanceof Boolean) {
@@ -343,6 +352,9 @@ function structuredDeserialize(
       let result: any;
 
       switch (serialized.type) {
+        case "NativeBlob":
+          result = __andromeda__.internal_blob_restore(serialized.snapshot);
+          break;
         case "TransferredStream":
           result = transferredValues[serialized.transferIndex];
           if (!result) throw createDataCloneError("Missing transferred stream");

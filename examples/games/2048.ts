@@ -182,6 +182,7 @@ const canvas = new OffscreenCanvas(WIDTH, HEIGHT);
 const ctx = canvas.getContext("2d")!;
 
 let state: GameState = initialState(loadBest());
+let dirty = true;
 
 function attemptMove(dir: Dir) {
   if (state.phase === "game-over") return;
@@ -196,12 +197,17 @@ function attemptMove(dir: Dir) {
   }
   addRandomTile(state.board);
   state.animFrame = ANIM_FRAMES;
+  dirty = true;
   if (!state.wonAcknowledged && state.board.some((v) => v === 2048)) {
     state.phase = "won";
   } else if (!anyMoveAvailable(state.board)) {
     state.phase = "game-over";
   }
 }
+
+win.addEventListener("resize", () => {
+  dirty = true;
+});
 
 win.addEventListener("keydown", (e: any) => {
   const code: string = e.detail.code;
@@ -211,15 +217,18 @@ win.addEventListener("keydown", (e: any) => {
   }
   if (code === "KeyR") {
     state = initialState(state.best);
+    dirty = true;
     return;
   }
   if (state.phase === "won" && code === "Space") {
     state.wonAcknowledged = true;
     state.phase = "playing";
+    dirty = true;
     return;
   }
   if (state.phase === "game-over" && code === "Space") {
     state = initialState(state.best);
+    dirty = true;
     return;
   }
   if (code === "ArrowLeft" || code === "KeyA") attemptMove("left");
@@ -337,6 +346,8 @@ function render() {
 let frameCount = 0;
 const fpsStart = Date.now();
 await Window.mainloop(() => {
+  if (!dirty && state.animFrame === 0) return;
+  dirty = false;
   frameCount++;
   render();
   win.presentCanvas(canvas);

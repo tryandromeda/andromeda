@@ -67,7 +67,7 @@ impl Ord for TimedJob {
 
 struct RealmModules {
     realm: Global<Realm<'static>>,
-    modules: HashMap<String, Global<SourceTextModule<'static>>>,
+    modules: HashMap<String, Global<AbstractModule<'static>>>,
 }
 
 pub struct RuntimeHostHooks<UserMacroTask> {
@@ -148,18 +148,18 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
         agent: &mut Agent,
         key: &str,
         gc: NoGcScope<'gc, '_>,
-    ) -> Option<SourceTextModule<'gc>> {
+    ) -> Option<AbstractModule<'gc>> {
         let realm = agent.current_realm(gc);
         let maps = self.module_maps.borrow();
         let modules = maps.iter().find(|map| map.realm.get(agent, gc) == realm)?;
         modules.modules.get(key).map(|module| module.get(agent, gc))
     }
 
-    fn remember_module(
+    pub fn remember_module(
         &self,
         agent: &mut Agent,
         key: String,
-        module: SourceTextModule,
+        module: AbstractModule,
         gc: NoGcScope<'_, '_>,
     ) {
         let realm = agent.current_realm(gc);
@@ -230,6 +230,17 @@ impl<UserMacroTask> RuntimeHostHooks<UserMacroTask> {
 }
 
 impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
+    fn agent_dropped(&self) {
+        for (_, task) in self.host_data.tasks.borrow_mut().drain() {
+            task.abort();
+        }
+        self.host_data.storage.borrow_mut().clear();
+        self.host_data.extension_module_roots.borrow_mut().clear();
+        self.module_maps.borrow_mut().clear();
+        self.promise_job_queue.borrow_mut().clear();
+        self.timeout_job_queue.borrow_mut().clear();
+    }
+
     fn enqueue_generic_job(&self, job: Job) {
         // Enqueue generic jobs into the promise job queue
         // This handles jobs that aren't specifically promise or timeout jobs
@@ -281,6 +292,18 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
         // Get the module specifier from the module request
         let specifier = module_request.specifier(agent);
         let specifier_str = specifier.to_string_lossy(agent);
+
+        if let Some(module) = self.cached_module(agent, &specifier_str, gc) {
+            finish_loading_imported_module(
+                agent,
+                referrer,
+                module_request,
+                payload,
+                Ok(module),
+                gc,
+            );
+            return;
+        }
 
         // Extract referrer information properly from Nova VM
         let referrer_info = referrer.host_defined(agent);
@@ -340,7 +363,7 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
                 referrer,
                 module_request,
                 payload,
-                Ok(AbstractModule::from(module)),
+                Ok(module),
                 gc,
             );
             return;
@@ -395,8 +418,8 @@ impl<UserMacroTask: 'static> HostHooks for RuntimeHostHooks<UserMacroTask> {
             Ok(module) => {
                 // Recorded before finishing the load, so an import cycle
                 // back to this module finds it rather than parsing it again.
-                self.remember_module(agent, final_specifier, module, gc);
                 let abstract_module = AbstractModule::from(module);
+                self.remember_module(agent, final_specifier, abstract_module, gc);
                 finish_loading_imported_module(
                     agent,
                     referrer,
@@ -643,8 +666,22 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
             create_global_object,
             create_global_this_value,
             Some(
-                |agent: &mut Agent, global_object: Object<'_>, gc: GcScope<'_, '_>| {
-                    installation = extensions.install(agent, global_object, gc);
+                |agent: &mut Agent, global_object: Object<'_>, mut gc: GcScope<'_, '_>| {
+                    if let Err(error) = extensions.install_with(
+                        agent,
+                        global_object,
+                        gc.reborrow(),
+                        |agent, specifier, module, gc| {
+                            host_hooks.remember_module(
+                                agent,
+                                specifier.to_owned(),
+                                AbstractModule::from(module),
+                                gc,
+                            );
+                        },
+                    ) {
+                        installation = Err(error);
+                    }
                 },
             ),
         );
@@ -725,7 +762,7 @@ impl<UserMacroTask> Runtime<UserMacroTask> {
                 })?;
 
                 self.host_hooks
-                    .remember_module(agent, module_key, module, gc.nogc());
+                    .remember_module(agent, module_key, module.into(), gc.nogc());
                 let evaluation = agent
                     .run_module_keeping_promise(module.unbind(), None, gc.reborrow())
                     .unbind()

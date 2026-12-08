@@ -2,113 +2,107 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+// Auto-generated from Rust native module. Do not edit by hand.
+
 declare module "andromeda:sockets" {
+  export type Addr = { transport: "tcp"; hostname: string; port: number } | { transport: "unix"; path: string };
+
+  export interface TlsSettings {
+    caCerts?: string[];
+    alpnProtocols?: string[];
+    serverName?: string;
+  }
+
   export interface SocketAddress {
     hostname: string;
     port: number;
   }
+
   export type AnySocketAddress = string | SocketAddress;
+
   export interface SocketOptions {
-    /** "off" (default), "on" (TLS), or "starttls" (plain until startTls()). */
     secureTransport?: "off" | "on" | "starttls";
-    /** Keep the writable open after the peer's FIN. Default false. */
     allowHalfOpen?: boolean;
     sni?: string | null;
     alpn?: string[];
   }
+
   export interface SocketInfo {
     remoteAddress: string | null;
     localAddress: string | null;
     alpn: string | null;
   }
-  export class Socket {
-    private constructor();
-    readonly readable: ReadableStream<Uint8Array>;
-    readonly writable: WritableStream<BufferSource | string>;
-    readonly opened: Promise<SocketInfo>;
-    readonly closed: Promise<void>;
-    readonly upgraded: boolean;
-    close(reason?: unknown): Promise<void>;
-    startTls(): Socket;
+
+  export class SocketError extends TypeError {
+    constructor(message: string);
   }
-  /** A TypeError whose message starts with "SocketError: ". */
-  export class SocketError extends TypeError {}
-  export function connect(address: AnySocketAddress, options?: SocketOptions): Socket;
 
-  /** A network address. */
-  export type Addr =
-    | { transport: "tcp"; hostname: string; port: number }
-    | { transport: "unix"; path: string };
+  export const errors: Record<string, new (message?: string, options?: ErrorOptions) => Error>;
 
-  /** A TCP or Unix-domain connection, optionally TLS. */
+  /** A TCP, Unix-domain, or TLS network connection. */
   export class Conn {
-    private constructor();
-    readonly localAddr: Addr;
-    readonly remoteAddr: Addr;
-    /** The bytes the peer sends. Closes when the peer stops sending. */
-    readonly readable: ReadableStream<Uint8Array>;
-    /** Chunks written here go to the peer. Closing it closes the connection. */
-    readonly writable: WritableStream<Uint8Array>;
-    /** Bytes read into `p`, or null once the peer has finished sending. */
+    /** Reads up to `p.length` bytes into `p`, resolving with bytes read or null on EOF. */
     read(p: Uint8Array): Promise<number | null>;
-    /** Writes all of `p`. */
+    /** Writes all bytes of `p` to the connection. */
     write(p: Uint8Array): Promise<number>;
-    /** Stops sending (half-close); reading still works. */
+    /** Half-closes the write side of the connection. */
     closeWrite(): Promise<void>;
-    /** Turns Nagle's algorithm off (true, the default) or on. Plain TCP only. */
+    /** Closes the connection. */
+    close(): void;
+    /** Enables or disables Nagle's algorithm on a plain TCP connection. */
     setNoDelay(noDelay?: boolean): void;
-    /** TLS connections: the negotiated ALPN protocol. */
+    /** Returns the TLS handshake details for a TLS connection. */
     handshake(): Promise<{ alpnProtocol: string | null }>;
-    close(): void;
+    /** This endpoint's local address. */
+    readonly localAddr: Addr;
+    /** Returns a ReadableStream over bytes sent by the peer. */
+    readonly readable: ReadableStream<Uint8Array>;
+    /** The remote peer's address. */
+    readonly remoteAddr: Addr;
+    /** Returns a WritableStream that sends chunks to the peer. */
+    readonly writable: WritableStream<Uint8Array>;
   }
 
-  /** A listening socket. Iterate it to accept connections until it's closed. */
-  export class Listener implements AsyncIterable<Conn> {
-    private constructor();
-    /** The address it's bound to, with the real port when 0 was asked for. */
-    readonly addr: Addr;
+  /** A listening TCP or Unix-domain socket. */
+  export class Listener {
+    /** Waits for and accepts the next incoming connection. */
     accept(): Promise<Conn>;
-    /** Stops listening; a pending accept rejects and iteration ends. */
+    /** Stops listening for incoming connections. */
     close(): void;
-    [Symbol.asyncIterator](): AsyncIterator<Conn>;
+    /** The address this listener is bound to. */
+    readonly addr: Addr;
   }
 
-  /** TLS settings for `connectTls` and `startTls`. */
-  export interface TlsSettings {
-    /** Extra trusted CA certificates (PEM), on top of the bundled Mozilla roots. */
-    caCerts?: string[];
-    /** ALPN protocols to offer, e.g. ["h2", "http/1.1"]. */
-    alpnProtocols?: string[];
-    /** Name to verify and send as SNI, when it differs from `hostname` (Andromeda addition). */
-    serverName?: string;
+  /** A WinterTC socket connection created by `connect`. */
+  export class Socket {
+    /** Closes the socket and returns its `closed` promise. */
+    close(): Promise<void>;
+    /** Upgrades a `starttls` socket to TLS and returns the new socket. */
+    startTls(): Socket;
+    /** Resolves once the socket has closed. */
+    readonly closed: Promise<void>;
+    /** Resolves with `SocketInfo` once the connection is open. */
+    readonly opened: Promise<SocketInfo>;
+    /** Readable stream of bytes from the peer. */
+    readonly readable: ReadableStream<Uint8Array>;
+    /** True after `startTls` has handed this connection over. */
+    readonly upgraded: boolean;
+    /** Writable stream of bytes or strings sent to the peer. */
+    readonly writable: WritableStream<BufferSource | string>;
   }
 
-  /** Opens a TCP connection. */
-  export function connectConnection(
-    options: { hostname?: string; port: number; transport?: "tcp" },
-  ): Promise<Conn>;
-  /** Opens a Unix-domain connection. */
-  export function connectConnection(options: { transport: "unix"; path: string }): Promise<Conn>;
-  /** Opens a TLS connection. The handshake completes before it resolves. */
-  export function connectTls(
-    options: { hostname?: string; port: number } & TlsSettings,
-  ): Promise<Conn>;
-  /** Upgrades an open TCP connection to TLS (STARTTLS). */
-  export function startTls(
-    conn: Conn,
-    options?: { hostname?: string } & TlsSettings,
-  ): Promise<Conn>;
-  /** Listens for TCP connections. Port 0 picks a free port. */
-  export function listen(
-    options: {
-      hostname?: string;
-      port: number;
-      transport?: "tcp";
-      reusePort?: boolean;
-    },
-  ): Listener;
-  /** Listens on a Unix-domain socket. The socket file is removed on close. */
-  export function listen(options: { transport: "unix"; path: string }): Listener;
+  /** Opens a TCP or Unix-domain connection. */
+  export function connectConnection(options: { hostname?: string; port: number; transport?: "tcp" } | { transport: "unix"; path: string }): Promise<Conn>;
 
-  export const errors: typeof import("andromeda:fs").errors;
+  /** Opens a TLS connection over TCP. */
+  export function connectTls(options: { hostname?: string; port: number } & TlsSettings): Promise<Conn>;
+
+  /** Upgrades an open TCP `Conn` to TLS. */
+  export function startTls(connVal: Conn, options?: { hostname?: string } & TlsSettings): Promise<Conn>;
+
+  /** Listens for incoming TCP or Unix-domain connections. */
+  export function listen(options: { hostname?: string; port: number; transport?: "tcp"; reusePort?: boolean } | { transport: "unix"; path: string }): Listener;
+
+  /** Opens a WinterTC socket to `address`. */
+  export function connect(address: AnySocketAddress, options?: SocketOptions): Socket;
 }

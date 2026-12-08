@@ -8,6 +8,5 @@
 /// <reference path="../crates/ext-canvas/src/globals.d.ts" />
 /// <reference path="../crates/ext-streams/src/globals.d.ts" />
 /// <reference path="../crates/ext-crypto/src/globals.d.ts" />
-/// <reference path="../crates/ext-sqlite/src/globals.d.ts" />
 /// <reference path="../crates/ext-workers/src/globals.d.ts" />
 /// <reference path="../crates/ext-url/src/globals.d.ts" />

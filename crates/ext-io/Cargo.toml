@@ -1,0 +1,11 @@
+[package]
+name = "andromeda-ext-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+andromeda-core.workspace = true
+andromeda-native.workspace = true
+nova_vm = { workspace = true, features = ["typescript"] }

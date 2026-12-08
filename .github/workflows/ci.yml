@@ -56,7 +56,6 @@ jobs:
       matrix:
         os:
           [
-            "macos-15",
             "macos-latest",
             "ubuntu-24.04",
             "ubuntu-latest",

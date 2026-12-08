@@ -10,7 +10,10 @@ hotpath = ["hotpath/hotpath"]
 
 [dependencies]
 andromeda-core.workspace = true
+andromeda-native.workspace = true
 nova_vm = { workspace = true, features = ["typescript"] }
 hotpath.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
+
+wtf8 = "0.1.0"

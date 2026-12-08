@@ -9,7 +9,7 @@ repository.workspace = true
 readme = "../../README.md"
 
 [features]
-default = ["canvas", "crypto", "jsx", "serve", "storage", "transpile", "window"]
+default = ["canvas", "crypto", "ffi", "jsx", "serve", "storage", "transpile", "window"]
 hotpath = [
     "hotpath/hotpath",
     "andromeda-core/hotpath",
@@ -20,7 +20,7 @@ hotpath = [
     "andromeda-ext-cron/hotpath",
     "andromeda-ext-crypto?/hotpath",
     "andromeda-ext-fetch/hotpath",
-    "andromeda-ext-ffi/hotpath",
+    "andromeda-ext-ffi?/hotpath",
     "andromeda-ext-file/hotpath",
     "andromeda-ext-http?/hotpath",
     "andromeda-ext-local-storage?/hotpath",
@@ -43,6 +43,7 @@ hotpath-cloud = ["hotpath", "hotpath/hotpath-cloud"]
 hotpath-callgrind = ["hotpath", "hotpath/hotpath-callgrind"]
 canvas = ["dep:andromeda-ext-canvas", "andromeda-ext-window?/canvas"]
 crypto = ["dep:andromeda-ext-crypto"]
+ffi = ["dep:andromeda-ext-ffi"]
 storage = ["dep:andromeda-ext-cache-storage", "dep:andromeda-ext-local-storage", "dep:andromeda-ext-sqlite"]
 virtualfs = ["storage", "dep:andromeda-ext-virtualfs"]
 serve = ["dep:andromeda-ext-http"]
@@ -82,7 +83,7 @@ andromeda-ext-console.workspace = true
 andromeda-ext-cron.workspace = true
 andromeda-ext-crypto = { workspace = true, optional = true }
 andromeda-ext-fetch.workspace = true
-andromeda-ext-ffi.workspace = true
+andromeda-ext-ffi = { workspace = true, optional = true }
 andromeda-ext-file.workspace = true
 andromeda-ext-fs.workspace = true
 andromeda-ext-http = { workspace = true, optional = true }

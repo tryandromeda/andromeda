@@ -113,33 +113,38 @@ pub fn present_canvas_on_window(
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
 
-    let canvas_view_format = match canvas_texture.format() {
-        wgpu::TextureFormat::Bgra8Unorm => Some(wgpu::TextureFormat::Bgra8UnormSrgb),
-        wgpu::TextureFormat::Rgba8Unorm => Some(wgpu::TextureFormat::Rgba8UnormSrgb),
-        _ => None,
-    };
-    let canvas_view = canvas_texture.create_view(&wgpu::TextureViewDescriptor {
-        format: canvas_view_format,
-        ..Default::default()
-    });
     let blit = gpu.blit.as_mut().unwrap();
     let pipeline = blit
         .pipeline_for_format(&gpu.device, surface_format)
         .clone();
-    let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("andromeda-window-blit-bg"),
-        layout: &blit.bind_group_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&canvas_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(&blit.sampler),
-            },
-        ],
-    });
+    let needs_bind_group = !matches!(&data.cached_blit, Some((rid, _)) if *rid == canvas_rid_raw);
+    if needs_bind_group {
+        let canvas_view_format = match canvas_texture.format() {
+            wgpu::TextureFormat::Bgra8Unorm => Some(wgpu::TextureFormat::Bgra8UnormSrgb),
+            wgpu::TextureFormat::Rgba8Unorm => Some(wgpu::TextureFormat::Rgba8UnormSrgb),
+            _ => None,
+        };
+        let canvas_view = canvas_texture.create_view(&wgpu::TextureViewDescriptor {
+            format: canvas_view_format,
+            ..Default::default()
+        });
+        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("andromeda-window-blit-bg"),
+            layout: &blit.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&canvas_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&blit.sampler),
+                },
+            ],
+        });
+        data.cached_blit = Some((canvas_rid_raw, bind_group));
+    }
+    let bind_group = &data.cached_blit.as_ref().unwrap().1;
 
     let mut encoder = gpu
         .device
@@ -169,7 +174,7 @@ pub fn present_canvas_on_window(
             multiview_mask: None,
         });
         pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
     data.window.pre_present_notify();

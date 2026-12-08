@@ -1,16 +1,14 @@
-import { readFile, remove, writeFile } from "andromeda:fs";
+import { readFile, readFileSync, remove, writeFile } from "andromeda:fs";
 
-const ops: any = (globalThis as any).__andromeda__;
 const path = `andromeda-file-read-${Date.now()}-${Math.random()}.bin`;
 const expected = Uint8Array.from({ length: 8193 }, (_, index) => index % 256);
 
 await writeFile(path, expected);
 try {
-  const asyncRaw = await ops.fs_op("readFile", path);
-  const syncRaw = ops.fs_op_sync("readFile", path);
-  const publicBytes = await readFile(path);
+  const syncBytes = readFileSync(path);
+  const asyncBytes = await readFile(path);
 
-  for (const result of [asyncRaw, syncRaw, publicBytes]) {
+  for (const result of [syncBytes, asyncBytes]) {
     if (!(result instanceof Uint8Array) || result.length !== expected.length) {
       throw new Error("file reads must return the complete Uint8Array");
     }

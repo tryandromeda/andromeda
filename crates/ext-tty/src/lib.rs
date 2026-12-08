@@ -3,23 +3,22 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Terminal access behind `andromeda:tty`.
-//! Raw mode is restored however the process exits, or the shell is left unusable.
 
 #[cfg(not(unix))]
 use std::io::Read;
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use andromeda_core::{Extension, ExtensionHostData, ExtensionModule, ExtensionOp, ExtensionTask};
+use andromeda_core::{Extension, ExtensionHostData, ExtensionModule, RuntimeResult};
+use andromeda_native::{define_method, define_value_property, prelude::*};
 use nova_vm::{
     ecmascript::{
-        Agent, ArgumentsList, ExceptionType, JsResult, PromiseCapability, Value,
-        uint8_array_copy_to_vec,
+        Agent, InternalMethods, Number, Object, OrdinaryObject, PromiseCapability, PropertyKey,
+        TypedArray, Value, uint8_array_copy_to_vec,
     },
-    engine::{Bindable, GcScope, Global},
+    engine::{Bindable, GcScope, Global, Scopable},
 };
 
-/// Bumped by `tty_stdin_cancel`; a read started under an older generation gives up.
 static CANCEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
@@ -72,11 +71,8 @@ fn read_stdin(size: usize, _generation: u64) -> std::io::Result<Vec<u8>> {
 mod raw {
     use std::sync::Mutex;
 
-    /// The terminal settings from before raw mode was first turned on.
     static ORIGINAL: Mutex<Option<libc::termios>> = Mutex::new(None);
     static ATEXIT: std::sync::Once = std::sync::Once::new();
-
-    /// Bytes written to stdout at exit, so a TUI that dies mid-frame can restore the screen.
     pub static EXIT_SEQUENCE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
     extern "C" fn restore_at_exit() {
@@ -91,7 +87,6 @@ mod raw {
         let _ = set_raw(false, false);
     }
 
-    /// Raw mode. `cbreak` keeps signal keys (Ctrl+C) working.
     pub fn set_raw(enabled: bool, cbreak: bool) -> std::io::Result<()> {
         let fd = libc::STDIN_FILENO;
         let mut original = ORIGINAL.lock().unwrap();
@@ -122,6 +117,7 @@ mod raw {
             | libc::IGNCR
             | libc::ICRNL
             | libc::IXON);
+        raw.c_oflag &= !libc::OPOST;
         raw.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ICANON | libc::IEXTEN);
         if !cbreak {
             raw.c_lflag &= !libc::ISIG;
@@ -136,16 +132,340 @@ mod raw {
         Ok(())
     }
 
-    /// Columns and rows, from whichever standard stream is a terminal.
     pub fn console_size() -> std::io::Result<(u16, u16)> {
-        for fd in [libc::STDOUT_FILENO, libc::STDERR_FILENO, libc::STDIN_FILENO] {
-            let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-            if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) } == 0 && size.ws_col > 0 {
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        for fd in [libc::STDOUT_FILENO, libc::STDIN_FILENO, libc::STDERR_FILENO] {
+            if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) } == 0
+                && size.ws_col > 0
+                && size.ws_row > 0
+            {
                 return Ok((size.ws_col, size.ws_row));
             }
         }
-        Err(std::io::Error::other("not a terminal"))
+        Err(std::io::Error::last_os_error())
     }
+}
+
+fn write_to_fd(agent: &Agent, fd: i32, msg: Value<'static>) -> Result<u32, JsError> {
+    let data = match msg {
+        Value::Uint8Array(array) => uint8_array_copy_to_vec(agent, array),
+        Value::String(text) => nova_vm::ecmascript::String::from(text)
+            .to_string_lossy(agent)
+            .into_owned()
+            .into_bytes(),
+        Value::SmallString(text) => text.to_string_lossy().into_owned().into_bytes(),
+        _ => return Err(JsError::type_error("write expects a string or Uint8Array")),
+    };
+    let result = if fd == 2 {
+        let mut err = std::io::stderr().lock();
+        err.write_all(&data).and_then(|_| err.flush())
+    } else {
+        let mut out = std::io::stdout().lock();
+        out.write_all(&data).and_then(|_| out.flush())
+    };
+    result
+        .map(|()| data.len() as u32)
+        .map_err(|e| JsError::error(andromeda_ext_io::io_error_message(&e, "write")))
+}
+
+#[native_fn]
+fn stdin_read_line() -> Result<String, JsError> {
+    let mut input = String::new();
+    std::io::stdin()
+        .read_line(&mut input)
+        .map_err(|e| JsError::error(andromeda_ext_io::io_error_message(&e, "read line")))?;
+    Ok(input.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+#[native_fn]
+fn stdin_read(
+    agent: &mut Agent,
+    gc: &mut GcScope<'_, '_>,
+    buf: Value<'static>,
+) -> Result<Value<'static>, JsError> {
+    let Ok(ta) = TypedArray::try_from(buf) else {
+        return Err(JsError::type_error("stdin.read expects a Uint8Array"));
+    };
+    let ab = ta.get_viewed_array_buffer(agent);
+    let offset = ta.byte_offset(agent);
+    let max_len = ab.as_slice(agent).len().saturating_sub(offset);
+
+    let capability = PromiseCapability::new(agent, gc.nogc()).unbind();
+    let promise = capability.promise();
+    if max_len == 0 {
+        let zero = Value::from(Number::from_i64(agent, 0, gc.nogc())).unbind();
+        capability.resolve(agent, zero, gc.reborrow());
+        return Ok(Value::Promise(promise));
+    }
+
+    let promise_root = Global::new(agent, Value::from(promise));
+    let buf_root = Global::new(agent, buf);
+    let host_data = agent
+        .get_host_data()
+        .downcast_ref::<ExtensionHostData>()
+        .unwrap();
+    let proxy = host_data.event_loop_proxy();
+    let generation = CANCEL_GENERATION.load(Ordering::SeqCst);
+    let read_size = max_len.clamp(1, 1 << 20);
+
+    host_data.spawn_macro_task(async move {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(read_stdin(read_size, generation));
+        });
+        let result = done_rx
+            .await
+            .map_err(|e| format!("stdin read failed {e}"))
+            .and_then(|r| r.map_err(|e| andromeda_ext_io::io_error_message(&e, "read stdin")));
+        let _ = proxy.post(move |ctx| {
+            ctx.agent.run_in_realm(ctx.realm_root, |agent, gc| {
+                let buf_val = buf_root.take(agent);
+                let Value::Promise(promise) = promise_root.take(agent) else {
+                    return;
+                };
+                let cap = PromiseCapability::from_promise(promise, false);
+                match result {
+                    Ok(bytes) if bytes.is_empty() => {
+                        cap.resolve(agent, Value::Null, gc);
+                    }
+                    Ok(bytes) => {
+                        let count = bytes.len();
+                        if let Ok(ta) = TypedArray::try_from(buf_val) {
+                            let ab = ta.get_viewed_array_buffer(agent).unbind();
+                            let off = ta.byte_offset(agent);
+                            let dest = &mut ab.as_mut_slice(agent)[off..];
+                            let n = count.min(dest.len());
+                            dest[..n].copy_from_slice(&bytes[..n]);
+                        }
+                        let val =
+                            Value::from(Number::from_i64(agent, count as i64, gc.nogc())).unbind();
+                        cap.resolve(agent, val, gc);
+                    }
+                    Err(msg) => {
+                        let err = Value::from_string(agent, msg, gc.nogc());
+                        cap.reject(agent, err, gc.nogc());
+                    }
+                }
+            });
+        });
+    });
+
+    Ok(Value::Promise(promise))
+}
+
+#[native_fn]
+fn stdin_set_raw(
+    agent: &mut Agent,
+    gc: &mut GcScope<'_, '_>,
+    mode: bool,
+    options: Option<Object<'static>>,
+) -> Result<(), JsError> {
+    let mut cbreak = false;
+    if let Some(opts) = options {
+        let key = PropertyKey::from_static_str(agent, "cbreak", gc.nogc()).unbind();
+        if let Ok(v) = opts.internal_get(agent, key, Value::from(opts), gc.reborrow()) {
+            cbreak = matches!(v.unbind(), Value::Boolean(true));
+        }
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(JsError::error("NotSupported stdin is not a terminal"));
+    }
+    #[cfg(unix)]
+    let result = raw::set_raw(mode, cbreak);
+    #[cfg(not(unix))]
+    let result: std::io::Result<()> = {
+        let _ = (mode, cbreak);
+        Err(std::io::Error::other(
+            "raw mode is only supported on Unix for now",
+        ))
+    };
+    result.map_err(|e| JsError::error(andromeda_ext_io::io_error_message(&e, "setRaw")))
+}
+
+#[native_fn]
+fn stdin_is_terminal() -> bool {
+    std::io::stdin().is_terminal()
+}
+
+#[native_fn]
+fn stdout_write(agent: &Agent, message: Value<'static>) -> Result<(), JsError> {
+    let _ = write_to_fd(agent, 1, message)?;
+    Ok(())
+}
+
+#[native_fn]
+fn stdout_write_line(message: String) -> Result<(), JsError> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(message.as_bytes())
+        .and_then(|_| out.write_all(b"\n"))
+        .and_then(|_| out.flush())
+        .map_err(|e| JsError::error(andromeda_ext_io::io_error_message(&e, "writeLine")))
+}
+
+#[native_fn]
+fn stdout_write_sync(agent: &Agent, p: Value<'static>) -> Result<u32, JsError> {
+    write_to_fd(agent, 1, p)
+}
+
+#[native_fn]
+fn stdout_is_terminal() -> bool {
+    std::io::stdout().is_terminal()
+}
+
+#[native_fn]
+fn stderr_write_sync(agent: &Agent, p: Value<'static>) -> Result<u32, JsError> {
+    write_to_fd(agent, 2, p)
+}
+
+#[native_fn]
+fn stderr_is_terminal() -> bool {
+    std::io::stderr().is_terminal()
+}
+
+#[native_module("andromeda:tty")]
+#[js(
+    ts_decl = "export interface ConsoleSize {\n  columns: number;\n  rows: number;\n}\nexport const stdin: {\n  readLine(): string;\n  read(p: Uint8Array): Promise<number | null>;\n  setRaw(mode: boolean, options?: { cbreak?: boolean }): void;\n  isTerminal(): boolean;\n};\nexport const stdout: {\n  write(message: string | Uint8Array): void;\n  writeLine(message: string): void;\n  writeSync(p: Uint8Array): number;\n  isTerminal(): boolean;\n};\nexport const stderr: {\n  writeSync(p: Uint8Array): number;\n  isTerminal(): boolean;\n};"
+)]
+pub mod tty_module {
+    use super::*;
+
+    /// Returns the terminal dimensions in columns and rows.
+    #[native_fn(name = "consoleSize")]
+    #[js(ts_return = "ConsoleSize")]
+    pub fn console_size(
+        agent: &mut Agent,
+        gc: &mut GcScope<'_, '_>,
+    ) -> Result<Value<'static>, JsError> {
+        #[cfg(unix)]
+        let size = raw::console_size();
+        #[cfg(not(unix))]
+        let size: std::io::Result<(u16, u16)> = Err(std::io::Error::other("not a terminal"));
+        let (columns, rows) =
+            size.map_err(|_| JsError::error("NotSupported consoleSize needs a terminal"))?;
+        let obj: Object<'static> = OrdinaryObject::create_empty_object(agent, gc.nogc())
+            .unbind()
+            .into();
+        let scoped = obj.scope(agent, gc.nogc());
+        let cols_v = Value::from(Number::from_i64(agent, columns as i64, gc.nogc())).unbind();
+        let rows_v = Value::from(Number::from_i64(agent, rows as i64, gc.nogc())).unbind();
+        let _ = define_value_property(
+            agent,
+            scoped.get(agent).unbind(),
+            "columns",
+            cols_v,
+            true,
+            gc,
+        );
+        let _ = define_value_property(agent, scoped.get(agent).unbind(), "rows", rows_v, true, gc);
+        Ok(Value::from(scoped.get(agent)).unbind())
+    }
+}
+
+fn init_tty_module(
+    agent: &mut Agent,
+    gc: &mut GcScope<'_, '_>,
+) -> RuntimeResult<Vec<(&'static str, Value<'static>)>> {
+    let mut exports = tty_module::init_native_module(agent, gc)?;
+
+    let stdin_obj: Object<'static> = OrdinaryObject::create_empty_object(agent, gc.nogc())
+        .unbind()
+        .into();
+    let scoped_stdin = stdin_obj.scope(agent, gc.nogc());
+    define_method(
+        agent,
+        scoped_stdin.get(agent).unbind(),
+        "readLine",
+        __nova_stdin_read_line,
+        0,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdin.get(agent).unbind(),
+        "read",
+        __nova_stdin_read,
+        1,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdin.get(agent).unbind(),
+        "setRaw",
+        __nova_stdin_set_raw,
+        2,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdin.get(agent).unbind(),
+        "isTerminal",
+        __nova_stdin_is_terminal,
+        0,
+        gc,
+    )?;
+    exports.push(("stdin", Value::from(scoped_stdin.get(agent)).unbind()));
+
+    let stdout_obj: Object<'static> = OrdinaryObject::create_empty_object(agent, gc.nogc())
+        .unbind()
+        .into();
+    let scoped_stdout = stdout_obj.scope(agent, gc.nogc());
+    define_method(
+        agent,
+        scoped_stdout.get(agent).unbind(),
+        "write",
+        __nova_stdout_write,
+        1,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdout.get(agent).unbind(),
+        "writeLine",
+        __nova_stdout_write_line,
+        1,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdout.get(agent).unbind(),
+        "writeSync",
+        __nova_stdout_write_sync,
+        1,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stdout.get(agent).unbind(),
+        "isTerminal",
+        __nova_stdout_is_terminal,
+        0,
+        gc,
+    )?;
+    exports.push(("stdout", Value::from(scoped_stdout.get(agent)).unbind()));
+
+    let stderr_obj: Object<'static> = OrdinaryObject::create_empty_object(agent, gc.nogc())
+        .unbind()
+        .into();
+    let scoped_stderr = stderr_obj.scope(agent, gc.nogc());
+    define_method(
+        agent,
+        scoped_stderr.get(agent).unbind(),
+        "writeSync",
+        __nova_stderr_write_sync,
+        1,
+        gc,
+    )?;
+    define_method(
+        agent,
+        scoped_stderr.get(agent).unbind(),
+        "isTerminal",
+        __nova_stderr_is_terminal,
+        0,
+        gc,
+    )?;
+    exports.push(("stderr", Value::from(scoped_stderr.get(agent)).unbind()));
+
+    Ok(exports)
 }
 
 #[derive(Default)]
@@ -154,230 +474,26 @@ pub struct TtyExt;
 impl TtyExt {
     pub fn new_extension() -> Extension {
         Extension {
-            modules: const {
-                &[
-                    ExtensionModule::new("andromeda:tty", include_str!("./tty.ts")),
-                    andromeda_extension_io::IO_MODULE,
-                ]
-            },
+            modules: const { &[ExtensionModule::native("andromeda:tty", init_tty_module)] },
             id: "andromeda:tty",
             dependencies: &[],
-            ops: vec![
-                ExtensionOp::new("tty_set_raw", Self::set_raw, 2, false),
-                ExtensionOp::new("tty_console_size", Self::console_size, 0, false),
-                ExtensionOp::new("tty_is_terminal", Self::is_terminal, 1, false),
-                ExtensionOp::new("tty_stdin_read", Self::stdin_read, 1, false),
-                ExtensionOp::new("tty_read_line", Self::read_line, 0, false),
-                ExtensionOp::new("tty_stdin_cancel", Self::stdin_cancel, 0, false),
-                ExtensionOp::new("tty_set_exit_sequence", Self::set_exit_sequence, 1, false),
-                ExtensionOp::new("tty_write_bytes", Self::write_bytes, 2, false),
-            ],
+            ops: vec![],
             storage: None,
             files: vec![],
         }
     }
+}
 
-    fn set_raw<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let enabled = matches!(args.get(0), Value::Boolean(true));
-        let cbreak = matches!(args.get(1), Value::Boolean(true));
-        if !std::io::stdin().is_terminal() {
-            return Err(agent.throw_exception_with_static_message(
-                ExceptionType::Error,
-                "NotSupported: stdin is not a terminal",
-                gc.into_nogc(),
-            ));
-        }
-        #[cfg(unix)]
-        let result = raw::set_raw(enabled, cbreak);
-        #[cfg(not(unix))]
-        let result: std::io::Result<()> = {
-            let _ = (enabled, cbreak);
-            Err(std::io::Error::other(
-                "raw mode is only supported on Unix for now",
-            ))
-        };
-        match result {
-            Ok(()) => Ok(Value::Undefined),
-            Err(e) => Err(agent.throw_exception(
-                ExceptionType::Error,
-                andromeda_extension_io::io_error_message(&e, "setRaw"),
-                gc.into_nogc(),
-            )),
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
 
-    fn console_size<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        _args: ArgumentsList,
-        gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        #[cfg(unix)]
-        let size = raw::console_size();
-        #[cfg(not(unix))]
-        let size: std::io::Result<(u16, u16)> = Err(std::io::Error::other("not a terminal"));
-        match size {
-            Ok((columns, rows)) => {
-                Ok(Value::from_string(agent, format!("{columns},{rows}"), gc.nogc()).unbind())
-            }
-            Err(_) => Err(agent.throw_exception_with_static_message(
-                ExceptionType::Error,
-                "NotSupported: consoleSize needs a terminal",
-                gc.into_nogc(),
-            )),
-        }
-    }
-
-    fn is_terminal<'gc>(
-        _agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        _gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let fd = match args.get(0) {
-            Value::Integer(i) => i.into_i64(),
-            _ => -1,
-        };
-        let terminal = match fd {
-            0 => std::io::stdin().is_terminal(),
-            1 => std::io::stdout().is_terminal(),
-            2 => std::io::stderr().is_terminal(),
-            _ => false,
-        };
-        Ok(Value::from(terminal))
-    }
-
-    /// Read up to `size` bytes from stdin without blocking the event loop.
-    /// Resolves empty at EOF or when cancelled. On Unix it polls on its own thread so it can be cancelled.
-    fn stdin_read<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let size = match args.get(0) {
-            Value::Integer(i) => (i.into_i64().clamp(1, 1 << 20)) as usize,
-            _ => 4096,
-        };
-        let capability = PromiseCapability::new(agent, gc.nogc());
-        let root = Global::new(agent, Value::from(capability.promise()).unbind());
-        let host_data: &ExtensionHostData = agent.get_host_data().downcast_ref().unwrap();
-        let tx = host_data.event_loop_proxy();
-        let generation = CANCEL_GENERATION.load(Ordering::SeqCst);
-        host_data.spawn_macro_task(async move {
-            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-            std::thread::spawn(move || {
-                let _ = done_tx.send(read_stdin(size, generation));
-            });
-            let task = match done_rx.await {
-                Ok(Ok(bytes)) => ExtensionTask::ResolvePromiseWithUint8Array(root, bytes),
-                Ok(Err(e)) => ExtensionTask::RejectPromise(
-                    root,
-                    andromeda_extension_io::io_error_message(&e, "read stdin"),
-                ),
-                Err(e) => {
-                    ExtensionTask::RejectPromise(root, format!("Error: stdin read failed: {e}"))
-                }
-            };
-            let _ = tx.send(task);
-        });
-        Ok(Value::Promise(capability.promise()).unbind())
-    }
-
-    /// Cancel pending stdin reads, which resolve with no bytes.
-    fn stdin_cancel<'gc>(
-        _agent: &mut Agent,
-        _this: Value,
-        _args: ArgumentsList,
-        _gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        CANCEL_GENERATION.fetch_add(1, Ordering::SeqCst);
-        Ok(Value::Undefined)
-    }
-
-    /// Set the bytes written to stdout on exit while raw mode is on (empty to clear).
-    fn set_exit_sequence<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        mut gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let binding = args.get(0).to_string(agent, gc.reborrow()).unbind()?;
-        let sequence = binding.as_str(agent).unwrap_or("").to_string();
-        #[cfg(unix)]
-        if let Ok(mut slot) = raw::EXIT_SEQUENCE.lock() {
-            *slot = sequence.into_bytes();
-        }
-        #[cfg(not(unix))]
-        let _ = sequence;
-        Ok(Value::Undefined)
-    }
-
-    /// Write bytes to stdout (fd 1) or stderr (fd 2) and flush.
-    fn read_line<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        _args: ArgumentsList,
-        gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let mut input = String::new();
-        std::io::stdin().read_line(&mut input).map_err(|error| {
-            agent
-                .throw_exception(
-                    ExceptionType::Error,
-                    andromeda_extension_io::io_error_message(&error, "read line"),
-                    gc.nogc(),
-                )
-                .unbind()
-        })?;
-        Ok(Value::from_string(
-            agent,
-            input.trim_end_matches(['\r', '\n']).to_owned(),
-            gc.nogc(),
-        )
-        .unbind())
-    }
-
-    fn write_bytes<'gc>(
-        agent: &mut Agent,
-        _this: Value,
-        args: ArgumentsList,
-        gc: GcScope<'gc, '_>,
-    ) -> JsResult<'gc, Value<'gc>> {
-        let fd = match args.get(0) {
-            Value::Integer(i) => i.into_i64(),
-            _ => 1,
-        };
-        let data = match args.get(1) {
-            Value::Uint8Array(array) => uint8_array_copy_to_vec(agent, array),
-            Value::String(text) => text.to_string_lossy(agent).into_owned().into_bytes(),
-            _ => {
-                return Err(agent.throw_exception_with_static_message(
-                    ExceptionType::TypeError,
-                    "write expects a string or Uint8Array",
-                    gc.into_nogc(),
-                ));
-            }
-        };
-        let result = if fd == 2 {
-            let mut err = std::io::stderr().lock();
-            err.write_all(&data).and_then(|_| err.flush())
-        } else {
-            let mut out = std::io::stdout().lock();
-            out.write_all(&data).and_then(|_| out.flush())
-        };
-        match result {
-            Ok(()) => Ok(Value::from_f64(agent, data.len() as f64, gc.nogc()).unbind()),
-            Err(e) => Err(agent.throw_exception(
-                ExceptionType::Error,
-                andromeda_extension_io::io_error_message(&e, "write"),
-                gc.into_nogc(),
-            )),
-        }
+    #[test]
+    fn syncs_generated_dts() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tty.d.ts");
+        std::fs::write(&path, tty_module::DTS).unwrap();
+        assert!(tty_module::DTS.contains("export function consoleSize("));
+        assert!(tty_module::DTS.contains("export const stdin:"));
     }
 }
