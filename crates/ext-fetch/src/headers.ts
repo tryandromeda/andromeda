@@ -212,6 +212,8 @@ function byteLowerCase(s: string): string {
 
 // https://fetch.spec.whatwg.org/#forbidden-request-header
 // The runtime sets Host/Content-Length itself at the wire layer, bypassing this guard.
+// Cookie, Origin and Referer stay settable like in Deno, Node and Bun, since a server
+// runtime has no browser context that owns them.
 const FORBIDDEN_REQUEST_HEADERS = new Set<string>([
   "accept-charset",
   "accept-encoding",
@@ -219,15 +221,11 @@ const FORBIDDEN_REQUEST_HEADERS = new Set<string>([
   "access-control-request-method",
   "connection",
   "content-length",
-  "cookie",
-  "cookie2",
   "date",
   "dnt",
   "expect",
   "host",
   "keep-alive",
-  "origin",
-  "referer",
   "set-cookie",
   "te",
   "trailer",

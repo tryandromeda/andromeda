@@ -60,4 +60,14 @@ function assert(cond: boolean, msg: string) {
   assert(req.headers.get("sec-foo") === null, "sec- prefixed header dropped under request guard");
 }
 
+// 6. Request keeps Cookie, Origin and Referer, which server runtimes send.
+{
+  const req = new Request("https://example.com/", {
+    headers: { "Cookie": "a=1", "Origin": "https://o.test", "Referer": "https://o.test/" },
+  });
+  assert(req.headers.get("cookie") === "a=1", "Cookie kept under request guard");
+  assert(req.headers.get("origin") === "https://o.test", "Origin kept under request guard");
+  assert(req.headers.get("referer") === "https://o.test/", "Referer kept under request guard");
+}
+
 console.log("headers.test: all checks passed");
