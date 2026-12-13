@@ -115,6 +115,37 @@ assert(
   `second request should carry Cookie sid=abc123, got: ${receivedCookieHeader}`,
 );
 
+// === Network round-trip: Cookie, Origin and Referer set by the caller are sent ===
+G.__clearAllCookies?.();
+{
+  const L2 = JSON.parse(ops.tcp_listen("127.0.0.1", "0"));
+  assert(L2.success === true, "listen failed");
+  const listener2 = String(L2.resourceId);
+  const port2 = L2.localAddr.split(":").pop();
+
+  let head = "";
+  const server2 = (async () => {
+    const a = JSON.parse(await ops.tcp_accept_async(listener2));
+    const c = String(a.resourceId);
+    head = await readRequest(c);
+    await respond(c, "", "ok");
+  })().catch((e) => {
+    head = "SERVER_ERROR:" + String(e);
+  });
+
+  const r = await fetch(`http://127.0.0.1:${port2}/`, {
+    headers: { "Cookie": "a=1", "Origin": "http://o.test", "Referer": "http://o.test/page" },
+  });
+  await r.text();
+  await server2;
+  ops.tcp_listener_close(listener2);
+
+  const sent = (name: string) => head.match(new RegExp(`\r\n${name}:\\s*([^\r\n]*)`, "i"))?.[1] ?? "<none>";
+  assert(sent("cookie") === "a=1", `caller Cookie should be sent, got: ${sent("cookie")}`);
+  assert(sent("origin") === "http://o.test", `caller Origin should be sent, got: ${sent("origin")}`);
+  assert(sent("referer") === "http://o.test/page", `caller Referer should be sent, got: ${sent("referer")}`);
+}
+
 // === Matching rules (cookies.ts helpers) ===
 G.__clearAllCookies?.();
 
