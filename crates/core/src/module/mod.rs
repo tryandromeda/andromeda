@@ -322,7 +322,7 @@ impl ModuleLoader for FileSystemModuleLoader {
     }
 }
 
-fn module_url(specifier: &str) -> Option<url::Url> {
+pub(crate) fn module_url(specifier: &str) -> Option<url::Url> {
     if Path::new(specifier).is_absolute() {
         return None;
     }

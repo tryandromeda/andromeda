@@ -17,6 +17,47 @@ fn resolves_relative_import_map_keys_through_a_symlinked_directory() {
     assert_import_maps(&alias);
 }
 
+#[test]
+fn parses_jsx_in_an_imported_file_whose_path_contains_url_delimiters() {
+    let directory = tempfile::tempdir().unwrap();
+    // Canonical Windows paths start with `\\?\`, and `#` is valid in paths on every platform.
+    let root = directory.path().join("c#");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("andromeda.json"),
+        r#"{
+        "runtime": {"jsx_import_source": "local"},
+        "imports": {"local/jsx-runtime": "./runtime.js"}
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("runtime.js"),
+        "export const jsx = (type, props) => `${type} ${props.children}`; export const jsxs = jsx;",
+    )
+    .unwrap();
+    fs::write(
+        root.join("element.tsx"),
+        "export const element = <p>parsed</p>;",
+    )
+    .unwrap();
+    fs::write(
+        root.join("main.ts"),
+        "import { element } from './element.tsx'; console.log(element);",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_andromeda"))
+        .args(["run", root.join("main.ts").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("p parsed"));
+}
+
 fn assert_import_maps(root: &Path) {
     fs::create_dir(root.join("scoped")).unwrap();
     fs::write(
