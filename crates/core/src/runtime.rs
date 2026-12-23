@@ -30,11 +30,16 @@ use crate::{
     module::{ImportMap, ModuleLoader, absolute_referrer},
 };
 
+#[cfg(feature = "jsx")]
+use crate::module::module_url;
+
 /// Whether a module specifier/path names a JSX source (`.jsx`/`.tsx`).
 /// Set per module since JSX rejects `<Type>value` casts.
 #[cfg(feature = "jsx")]
 fn is_jsx_specifier(specifier: &str) -> bool {
-    let path = specifier.split(['?', '#']).next().unwrap_or(specifier);
+    // `?` and `#` only delimit a query or fragment in URLs, not in file paths.
+    let url = module_url(specifier);
+    let path = url.as_ref().map_or(specifier, |url| url.path());
     path.ends_with(".jsx") || path.ends_with(".tsx")
 }
 
@@ -931,4 +936,30 @@ pub struct RuntimeOutput {
     pub realm_root: RealmRoot,
     pub result: Result<Value<'static>, RuntimeFailure>,
     pub diagnostics: Vec<RuntimeError>,
+}
+
+#[cfg(all(test, feature = "jsx"))]
+mod tests {
+    use super::is_jsx_specifier;
+
+    #[test]
+    fn is_jsx_specifier_separates_file_paths_from_urls() {
+        for specifier in [
+            r"\\?\C:\project\a.tsx",
+            "/project/c#/a.jsx",
+            "a.tsx",
+            "file:///project/a.tsx",
+            "https://example.com/a.tsx?v=1#fragment",
+        ] {
+            assert!(is_jsx_specifier(specifier), "{specifier}");
+        }
+        for specifier in [
+            r"\\?\C:\project\a.ts",
+            "/project/a.tsx/b.ts",
+            "https://example.com/a.ts?from=a.tsx",
+            "https://example.com/a.ts#a.tsx",
+        ] {
+            assert!(!is_jsx_specifier(specifier), "{specifier}");
+        }
+    }
 }
